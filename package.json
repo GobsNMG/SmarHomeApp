@@ -1,0 +1,18 @@
+{
+  "name": "SmarHomeApp",
+  "version": "1.0.0",
+  "description": "Full-stack Smart Home IoT monitoring application (FastAPI + Expo React Native)",
+  "private": true,
+  "scripts": {
+    "start": "cd mobile && npx expo start -c",
+    "android": "cd mobile && npx expo start -c --android",
+    "backend:start": "cd backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload",
+    "backend:test": "cd backend && .venv/bin/pytest -v tests",
+    "mobile:start": "cd mobile && npx expo start -c",
+    "mobile:android": "cd mobile && npx expo start -c --android",
+    "mobile:web": "cd mobile && npx expo start -c --web",
+    "mobile:typecheck": "cd mobile && npx tsc --noEmit",
+    "mobile:test": "cd mobile && npx tsc -p tsconfig.test.json && node --test /tmp/smarthome-mobile-tests/tests/*.test.js && rm -rf /tmp/smarthome-mobile-tests",
+    "pi:tunnel": "bash scripts/pi-ssh-tunnel.sh"
+  }
+}

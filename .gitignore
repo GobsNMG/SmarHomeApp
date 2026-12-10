@@ -1,0 +1,20 @@
+# Python / Backend
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+.pytest_cache/
+backend/.env
+
+# Node / Expo / React Native
+node_modules/
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+*.log
+.DS_Store

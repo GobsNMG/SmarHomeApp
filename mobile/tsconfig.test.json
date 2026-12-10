@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "ignoreDeprecations": "6.0",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "outDir": "/tmp/smarthome-mobile-tests"
+  },
+  "include": [
+    "tests/**/*.ts",
+    "src/services/raspberry/**/*.ts",
+    "src/services/providers/**/*.ts",
+    "src/services/smarthome/parsers.ts",
+    "src/services/smarthome/SmartHomeHubClient.ts",
+    "src/services/smarthome/LiveHubSync.ts",
+    "src/types/**/*.ts"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Smart Home IoT",
+    "slug": "smart-home-iot",
+    "scheme": "smarthome",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.smarthome.monitor",
+      "adaptiveIcon": {
+        "backgroundColor": "#090E1A",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-status-bar",
+      "expo-notifications",
+      "expo-font",
+      "expo-secure-store"
+    ]
+  }
+}
