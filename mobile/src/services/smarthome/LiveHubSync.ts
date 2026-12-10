@@ -1,6 +1,9 @@
 import type { ConnectionPhase, HubEvent, HubState } from '../../types/hub';
+import { ApiError } from './SmartHomeHubClient';
+import type { HubClient } from './hubClient';
+import { BAD_HUB_REPLY_MESSAGE } from './pairing';
 import { SSEParser, parseApiError } from './parsers';
-import { ApiError, SmartHomeHubClient } from './SmartHomeHubClient';
+import { SecureHubError } from './secureChannel';
 
 const HEARTBEAT_WATCHDOG_MS = 40_000;
 const XHR_FIRST_BYTE_TIMEOUT_MS = 6_000;
@@ -8,7 +11,13 @@ const XHR_MAX_BUFFER_CHARS = 1_500_000;
 const FALLBACK_POLL_INTERVAL_MS = 1_500;
 const MAX_EVENTS = 500;
 
-export type LiveTransportMode = 'sse-fetch' | 'sse-xhr' | 'poll';
+export type LiveTransportMode =
+  | 'sse-fetch'
+  | 'sse-xhr'
+  | 'poll'
+  | 'encrypted-sse-fetch'
+  | 'encrypted-sse-xhr'
+  | 'encrypted-poll';
 
 export interface LiveSyncSnapshot {
   phase: ConnectionPhase;
@@ -23,33 +32,49 @@ export interface LiveHubSyncCallbacks {
   onSnapshot: (snap: LiveSyncSnapshot) => void;
   onAlertEvent?: (event: HubEvent) => void;
   onUnauthorized?: (reason: string) => void;
+  onBadReply?: (reason: string) => void;
 }
 
 function isReactNativeRuntime(): boolean {
   return typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
 }
 
+function isUnauthorizedError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status === 401 || err.code === 'phone_removed';
+  }
+  if (err instanceof SecureHubError) {
+    return err.code === 'phone_removed';
+  }
+  return false;
+}
+
+function isBadReplyError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.code === 'bad_reply' || err.code === 'invalid_key';
+  }
+  if (err instanceof SecureHubError) {
+    return err.code === 'bad_reply' || err.code === 'invalid_key';
+  }
+  return false;
+}
+
 /**
  * Coordinates live HubState + HubEvent synchronization against SmartHome Go API.
  *
- * Strategy:
- * 1. Fetch initial `/api/events?limit=300` and `/api/state`.
- * 2. Connect `/api/stream` SSE using `Authorization: Bearer <token>`:
- *    - On Web / Node 18+: uses `fetch().body.getReader()`.
- *    - On React Native (Android/iOS): skips `fetch` ReadableStream (which hangs on Hermes)
- *      and opens progressive `XMLHttpRequest` SSE directly, rotating buffers cleanly
- *      to avoid unbounded memory growth.
- *    - Falls back automatically to non-overlapping polling (`/api/state` + `/api/events?since=`)
- *      if XHR cannot stream incrementally.
- * 3. Watchdog restarts stalled streams after 40s without heartbeat/state.
- * 4. Exponential backoff reconnect (`1s -> 15s`), halting cleanly on `401`.
+ * Supports BOTH:
+ * - Encrypted homes (`client.encrypted === true`): uses sealed `/api/s` requests and
+ *   `/api/s/stream` via `openEncryptedStream()` (POST + `StreamDecoder.push()`), never
+ *   downgrading to plain HTTP or Bearer tokens, and halting immediately on `bad_reply`.
+ * - Legacy/token homes (`client.encrypted === false`): uses Bearer-authenticated `/api/stream`
+ *   with automatic polling fallback.
  */
 export class LiveHubSync {
-  private readonly client: SmartHomeHubClient;
+  private readonly client: HubClient;
   private readonly callbacks: LiveHubSyncCallbacks;
 
   private phase: ConnectionPhase = 'connecting';
-  private transport: LiveTransportMode = 'sse-fetch';
+  private transport: LiveTransportMode;
   private state: HubState | null = null;
   private events: HubEvent[] = [];
   private newestEventId = 0;
@@ -57,6 +82,7 @@ export class LiveHubSync {
   private lastError: string | null = null;
 
   private closed = false;
+  private haltedForBadReply = false;
   private backoffMs = 1000;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private watchdogTimer: ReturnType<typeof setTimeout> | null = null;
@@ -66,13 +92,15 @@ export class LiveHubSync {
   private activeXhr: XMLHttpRequest | null = null;
   private xhrUnsupported = false;
 
-  constructor(client: SmartHomeHubClient, callbacks: LiveHubSyncCallbacks) {
+  constructor(client: HubClient, callbacks: LiveHubSyncCallbacks) {
     this.client = client;
     this.callbacks = callbacks;
+    this.transport = client.encrypted ? 'encrypted-sse-xhr' : 'sse-xhr';
   }
 
   start(): void {
     if (this.closed) return;
+    this.haltedForBadReply = false;
     this.phase = 'connecting';
     this.emit();
     void this.bootstrap();
@@ -80,8 +108,10 @@ export class LiveHubSync {
 
   reconnectNow(): void {
     if (this.closed) return;
+    this.haltedForBadReply = false;
     this.clearTimers();
     this.abortActiveStream();
+    this.client.close?.();
     this.backoffMs = 1000;
     this.xhrUnsupported = false;
     this.phase = 'connecting';
@@ -97,7 +127,7 @@ export class LiveHubSync {
   }
 
   async refreshOnce(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.haltedForBadReply) return;
     try {
       const [nextState, recent] = await Promise.all([
         this.client.getState(),
@@ -105,12 +135,17 @@ export class LiveHubSync {
           this.newestEventId > 0 ? { since: this.newestEventId, limit: 100 } : { limit: 300 }
         ),
       ]);
+      if (this.closed || this.haltedForBadReply) return;
       this.applyState(nextState);
       this.mergePolledEvents(recent, this.events.length > 0);
       this.emit();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        this.handleUnauthorized(err.message);
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'unauthorized');
+        return;
+      }
+      if (isBadReplyError(err)) {
+        this.handleBadReply(BAD_HUB_REPLY_MESSAGE);
         return;
       }
       this.lastError = err instanceof Error ? err.message : String(err);
@@ -179,6 +214,17 @@ export class LiveHubSync {
     this.callbacks.onUnauthorized?.(reason);
   }
 
+  private handleBadReply(reason: string): void {
+    if (this.closed || this.haltedForBadReply) return;
+    this.haltedForBadReply = true;
+    this.clearTimers();
+    this.abortActiveStream();
+    this.phase = 'offline';
+    this.lastError = reason;
+    this.emit();
+    this.callbacks.onBadReply?.(reason);
+  }
+
   private applyState(nextState: HubState): void {
     this.state = nextState;
     this.phase = 'online';
@@ -215,7 +261,7 @@ export class LiveHubSync {
     }
   }
 
-  private handleSSEMessage(eventName: string, data: string): void {
+  private handleDecodedStreamMessage(eventName: string, data: unknown): void {
     try {
       if (eventName === 'hello') {
         this.phase = 'online';
@@ -224,11 +270,13 @@ export class LiveHubSync {
         this.backoffMs = 1000;
         this.emit();
       } else if (eventName === 'state') {
-        const nextState = JSON.parse(data) as HubState;
+        const nextState = (typeof data === 'string' ? JSON.parse(data) : data) as HubState;
+        if (!nextState || typeof nextState !== 'object') return;
         this.applyState(nextState);
         this.emit();
       } else if (eventName === 'event') {
-        const ev = JSON.parse(data) as HubEvent;
+        const ev = (typeof data === 'string' ? JSON.parse(data) : data) as HubEvent;
+        if (!ev || typeof ev !== 'object' || typeof ev.id !== 'number') return;
         if (ev.id <= this.newestEventId) return;
         this.newestEventId = ev.id;
         this.events = [ev, ...this.events].slice(0, MAX_EVENTS);
@@ -249,20 +297,20 @@ export class LiveHubSync {
   }
 
   private async bootstrap(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.haltedForBadReply) return;
     try {
       const [initialEvents, initialState] = await Promise.all([
         this.client.getEvents({ limit: 300 }).catch((err) => {
-          if (err instanceof ApiError && err.status === 401) throw err;
+          if (isUnauthorizedError(err) || isBadReplyError(err)) throw err;
           return null;
         }),
         this.client.getState().catch((err) => {
-          if (err instanceof ApiError && err.status === 401) throw err;
+          if (isUnauthorizedError(err) || isBadReplyError(err)) throw err;
           return null;
         }),
       ]);
 
-      if (this.closed) return;
+      if (this.closed || this.haltedForBadReply) return;
 
       if (Array.isArray(initialEvents)) {
         this.mergePolledEvents(initialEvents, false);
@@ -272,19 +320,23 @@ export class LiveHubSync {
       }
       this.emit();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        this.handleUnauthorized(err.message);
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'unauthorized');
+        return;
+      }
+      if (isBadReplyError(err)) {
+        this.handleBadReply(BAD_HUB_REPLY_MESSAGE);
         return;
       }
     }
 
-    if (!this.closed) {
+    if (!this.closed && !this.haltedForBadReply) {
       void this.openStreamOrPoll();
     }
   }
 
   private async openStreamOrPoll(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.haltedForBadReply) return;
     this.abortActiveStream();
     if (this.watchdogTimer) {
       clearTimeout(this.watchdogTimer);
@@ -295,12 +347,29 @@ export class LiveHubSync {
       this.firstChunkTimer = null;
     }
 
-    // On Web / Node 18+, fetch().body.getReader() provides true ReadableStream SSE.
-    // On React Native (Hermes), skip fetch ReadableStream so we do not block for 10s
-    // before falling back to progressive XHR SSE or polling.
+    if (this.client.encrypted) {
+      if (!isReactNativeRuntime()) {
+        const fetchResult = await this.tryEncryptedFetchSSE();
+        if (this.closed || this.haltedForBadReply) return;
+        if (fetchResult === 'ended') {
+          this.scheduleReconnect();
+          return;
+        }
+      }
+
+      if (!this.xhrUnsupported && typeof XMLHttpRequest !== 'undefined') {
+        await this.tryEncryptedXhrSSE();
+        return;
+      }
+
+      this.startPollingLoop();
+      return;
+    }
+
+    // Legacy Bearer-token SSE flow
     if (!isReactNativeRuntime()) {
       const fetchResult = await this.tryFetchSSE();
-      if (this.closed) return;
+      if (this.closed || this.haltedForBadReply) return;
       if (fetchResult === 'ended') {
         this.scheduleReconnect();
         return;
@@ -326,7 +395,249 @@ export class LiveHubSync {
     return kick;
   }
 
+  // ---- Encrypted SSE transports (`/api/s/stream`) ----
+
+  private async tryEncryptedFetchSSE(): Promise<'ended' | 'unsupported'> {
+    if (!this.client.openEncryptedStream) {
+      return 'unsupported';
+    }
+
+    let streamSpec;
+    try {
+      streamSpec = await this.client.openEncryptedStream();
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'phone_removed');
+        return 'ended';
+      }
+      if (isBadReplyError(err)) {
+        this.handleBadReply(BAD_HUB_REPLY_MESSAGE);
+        return 'ended';
+      }
+      this.lastError = err instanceof Error ? err.message : 'Unable to open encrypted stream';
+      return 'ended';
+    }
+
+    if (this.closed || this.haltedForBadReply) return 'ended';
+
+    const ctrl = new AbortController();
+    this.activeAbort = ctrl;
+    let connectTimeout: ReturnType<typeof setTimeout> | null = setTimeout(
+      () => ctrl.abort(new Error('Encrypted stream connection timed out')),
+      10_000
+    );
+
+    try {
+      const response = await fetch(streamSpec.url, {
+        method: 'POST',
+        headers: streamSpec.headers,
+        body: streamSpec.body,
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+
+      if (connectTimeout) {
+        clearTimeout(connectTimeout);
+        connectTimeout = null;
+      }
+
+      if (response.status === 401) {
+        const raw = await response.text().catch(() => '');
+        const parsed = parseApiError(response.status, response.statusText, raw);
+        if (parsed.code === 'session_expired') {
+          this.client.close?.();
+          return 'ended';
+        }
+        this.handleUnauthorized(parsed.message);
+        return 'ended';
+      }
+
+      if (!response.ok) {
+        const raw = await response.text().catch(() => '');
+        const parsed = parseApiError(response.status, response.statusText, raw);
+        this.lastError = parsed.message;
+        return 'ended';
+      }
+
+      if (!response.body || typeof response.body.getReader !== 'function') {
+        ctrl.abort();
+        return 'unsupported';
+      }
+
+      this.transport = 'encrypted-sse-fetch';
+      const reader = response.body.getReader();
+      const decoder =
+        typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-8') : null;
+      const kickWatchdog = this.armWatchdog(() =>
+        ctrl.abort(new Error('Encrypted SSE heartbeat timeout'))
+      );
+
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done || this.closed || this.haltedForBadReply) break;
+          kickWatchdog();
+          const text = decoder
+            ? decoder.decode(value, { stream: true })
+            : decodeUtf8Fallback(value);
+          // If StreamDecoder.push throws (tampered/broken frame), abort & reconnect with a fresh openStream().
+          const messages = streamSpec.decoder.push(text);
+          for (const msg of messages) {
+            this.handleDecodedStreamMessage(msg.event, msg.data);
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      return 'ended';
+    } catch (err) {
+      if (this.closed || this.haltedForBadReply) return 'ended';
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'phone_removed');
+        return 'ended';
+      }
+      this.lastError = err instanceof Error ? err.message : 'Encrypted stream interrupted';
+      return 'ended';
+    } finally {
+      if (connectTimeout) clearTimeout(connectTimeout);
+      if (this.watchdogTimer) {
+        clearTimeout(this.watchdogTimer);
+        this.watchdogTimer = null;
+      }
+      if (this.activeAbort === ctrl) {
+        this.activeAbort = null;
+      }
+    }
+  }
+
+  private async tryEncryptedXhrSSE(): Promise<void> {
+    if (!this.client.openEncryptedStream) {
+      this.startPollingLoop();
+      return;
+    }
+
+    let streamSpec;
+    try {
+      streamSpec = await this.client.openEncryptedStream();
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'phone_removed');
+        return;
+      }
+      if (isBadReplyError(err)) {
+        this.handleBadReply(BAD_HUB_REPLY_MESSAGE);
+        return;
+      }
+      this.lastError = err instanceof Error ? err.message : 'Unable to open encrypted stream';
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (this.closed || this.haltedForBadReply) return;
+
+    const xhr = new XMLHttpRequest();
+    this.activeXhr = xhr;
+    this.transport = 'encrypted-sse-xhr';
+    let last = 0;
+    let receivedProgress = false;
+
+    const kickWatchdog = this.armWatchdog(() => {
+      this.lastError = 'Encrypted SSE heartbeat timeout';
+      xhr.abort();
+    });
+
+    this.firstChunkTimer = setTimeout(() => {
+      if (this.closed || this.haltedForBadReply || receivedProgress) return;
+      this.xhrUnsupported = true;
+      this.abortActiveStream();
+      this.startPollingLoop();
+    }, XHR_FIRST_BYTE_TIMEOUT_MS);
+
+    xhr.open('POST', streamSpec.url, true);
+    for (const [headerName, headerValue] of Object.entries(streamSpec.headers)) {
+      xhr.setRequestHeader(headerName, headerValue);
+    }
+
+    xhr.onprogress = () => {
+      if (this.closed || this.haltedForBadReply) return;
+      if (xhr.status >= 400) return;
+      receivedProgress = true;
+      if (this.firstChunkTimer) {
+        clearTimeout(this.firstChunkTimer);
+        this.firstChunkTimer = null;
+      }
+      kickWatchdog();
+      const text = xhr.responseText ?? '';
+      if (text.length > last) {
+        const delta = text.slice(last);
+        last = text.length;
+        try {
+          const messages = streamSpec.decoder.push(delta);
+          for (const msg of messages) {
+            this.handleDecodedStreamMessage(msg.event, msg.data);
+          }
+        } catch {
+          // StreamDecoder threw: abort XHR and reconnect with a brand-new openStream().
+          this.lastError = 'Encrypted stream frame error — reconnecting';
+          this.abortActiveStream();
+          if (!this.closed && !this.haltedForBadReply) {
+            this.scheduleReconnect();
+          }
+          return;
+        }
+      }
+      if (text.length > XHR_MAX_BUFFER_CHARS) {
+        this.abortActiveStream();
+        if (!this.closed && !this.haltedForBadReply) {
+          void this.tryEncryptedXhrSSE();
+        }
+      }
+    };
+
+    const finish = (errMsg?: string) => {
+      if (this.firstChunkTimer) {
+        clearTimeout(this.firstChunkTimer);
+        this.firstChunkTimer = null;
+      }
+      if (this.watchdogTimer) {
+        clearTimeout(this.watchdogTimer);
+        this.watchdogTimer = null;
+      }
+      if (this.activeXhr === xhr) {
+        this.activeXhr = null;
+      }
+      if (this.closed || this.haltedForBadReply) return;
+      if (xhr.status === 401) {
+        const parsed = parseApiError(401, xhr.statusText, xhr.responseText || '');
+        if (parsed.code === 'session_expired') {
+          this.client.close?.();
+          this.scheduleReconnect();
+          return;
+        }
+        this.handleUnauthorized(parsed.message);
+        return;
+      }
+      if (errMsg) {
+        this.lastError = errMsg;
+      }
+      this.scheduleReconnect();
+    };
+
+    xhr.onerror = () => finish('Encrypted stream network error');
+    xhr.ontimeout = () => finish('Encrypted stream timed out');
+    xhr.onloadend = () => {
+      if (!this.closed && !this.haltedForBadReply) finish();
+    };
+
+    xhr.send(streamSpec.body);
+  }
+
+  // ---- Legacy Bearer-token SSE transports (`/api/stream`) ----
+
   private async tryFetchSSE(): Promise<'ended' | 'unsupported'> {
+    if (!this.client.buildUrl || !this.client.authHeaders) {
+      return 'unsupported';
+    }
     const ctrl = new AbortController();
     this.activeAbort = ctrl;
     let connectTimeout: ReturnType<typeof setTimeout> | null = setTimeout(
@@ -383,7 +694,7 @@ export class LiveHubSync {
             : decodeUtf8Fallback(value);
           const messages = parser.feed(text);
           for (const msg of messages) {
-            this.handleSSEMessage(msg.event, msg.data);
+            this.handleDecodedStreamMessage(msg.event, msg.data);
           }
         }
       } finally {
@@ -392,8 +703,8 @@ export class LiveHubSync {
       return 'ended';
     } catch (err) {
       if (this.closed) return 'ended';
-      if (err instanceof ApiError && err.status === 401) {
-        this.handleUnauthorized(err.message);
+      if (isUnauthorizedError(err)) {
+        this.handleUnauthorized(err instanceof Error ? err.message : 'unauthorized');
         return 'ended';
       }
       this.lastError = err instanceof Error ? err.message : 'Stream connection interrupted';
@@ -411,6 +722,10 @@ export class LiveHubSync {
   }
 
   private tryXhrSSE(): void {
+    if (!this.client.buildUrl || !this.client.getToken) {
+      this.startPollingLoop();
+      return;
+    }
     const xhr = new XMLHttpRequest();
     this.activeXhr = xhr;
     this.transport = 'sse-xhr';
@@ -425,7 +740,6 @@ export class LiveHubSync {
 
     this.firstChunkTimer = setTimeout(() => {
       if (this.closed || receivedProgress) return;
-      // Progressive XHR failed to deliver any chunk within 6s: switch cleanly to polling.
       this.xhrUnsupported = true;
       this.abortActiveStream();
       this.startPollingLoop();
@@ -460,10 +774,9 @@ export class LiveHubSync {
         const delta = text.slice(offset);
         offset = text.length;
         for (const msg of parser.feed(delta)) {
-          this.handleSSEMessage(msg.event, msg.data);
+          this.handleDecodedStreamMessage(msg.event, msg.data);
         }
       }
-      // Rotate long-lived XHR connection cleanly before responseText bloats mobile RAM.
       if (text.length > XHR_MAX_BUFFER_CHARS) {
         this.abortActiveStream();
         if (!this.closed) {
@@ -506,9 +819,9 @@ export class LiveHubSync {
   }
 
   private startPollingLoop(): void {
-    this.transport = 'poll';
+    this.transport = this.client.encrypted ? 'encrypted-poll' : 'poll';
     const step = async () => {
-      if (this.closed) return;
+      if (this.closed || this.haltedForBadReply) return;
       try {
         const [st, evs] = await Promise.all([
           this.client.getState(),
@@ -516,15 +829,19 @@ export class LiveHubSync {
             this.newestEventId > 0 ? { since: this.newestEventId, limit: 50 } : { limit: 150 }
           ),
         ]);
-        if (this.closed) return;
+        if (this.closed || this.haltedForBadReply) return;
         this.applyState(st);
         this.mergePolledEvents(evs, true);
         this.emit();
         this.pollTimer = setTimeout(step, FALLBACK_POLL_INTERVAL_MS);
       } catch (err) {
-        if (this.closed) return;
-        if (err instanceof ApiError && err.status === 401) {
-          this.handleUnauthorized(err.message);
+        if (this.closed || this.haltedForBadReply) return;
+        if (isUnauthorizedError(err)) {
+          this.handleUnauthorized(err instanceof Error ? err.message : 'unauthorized');
+          return;
+        }
+        if (isBadReplyError(err)) {
+          this.handleBadReply(BAD_HUB_REPLY_MESSAGE);
           return;
         }
         this.phase = 'offline';
@@ -537,14 +854,14 @@ export class LiveHubSync {
   }
 
   private scheduleReconnect(): void {
-    if (this.closed || this.reconnectTimer) return;
+    if (this.closed || this.haltedForBadReply || this.reconnectTimer) return;
     this.phase = 'offline';
     this.emit();
     const wait = this.backoffMs;
     this.backoffMs = Math.min(15_000, Math.round(this.backoffMs * 1.6));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.closed) return;
+      if (this.closed || this.haltedForBadReply) return;
       this.phase = 'connecting';
       this.emit();
       void this.bootstrap();

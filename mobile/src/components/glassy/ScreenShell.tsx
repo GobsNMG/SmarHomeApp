@@ -35,6 +35,7 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
     phase,
     isDark,
     lastError,
+    badReplyNotice,
     unreadAlerts,
     toggleTheme,
     openAlertsModal,
@@ -88,6 +89,24 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
           onOpenHomeSwitcher={openHomeSwitcher}
         />
 
+        {badReplyNotice ? (
+          <GlassCard
+            isDark={isDark}
+            tone="coral"
+            title="Hub Verification Failed"
+            subtitle={badReplyNotice}
+          >
+            <View style={styles.waitActions}>
+              <Text
+                onPress={reconnect}
+                style={[styles.retryLink, { color: glass.coral }]}
+              >
+                Tap to retry once
+              </Text>
+            </View>
+          </GlassCard>
+        ) : null}
+
         {waitForState && !state ? (
           <GlassCard
             isDark={isDark}
@@ -98,7 +117,7 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
                 ? lastError
                 : 'Waiting for initial telemetry from the Raspberry Pi Go server…'
             }
-            rightSlot={<ActivityIndicator color={glass.primary} />}
+            rightSlot={!badReplyNotice ? <ActivityIndicator color={glass.primary} /> : undefined}
           >
             <View style={styles.waitActions}>
               <Text

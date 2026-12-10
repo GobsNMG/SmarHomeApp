@@ -1,3 +1,5 @@
+import 'react-native-get-random-values';
+
 import {
   Manrope_400Regular,
   Manrope_500Medium,

@@ -12,14 +12,19 @@ import {
   type ViewStyle,
 } from 'react-native';
 
+import { ApiError } from '../../services/smarthome/SmartHomeHubClient';
+import type { HubClient } from '../../services/smarthome/hubClient';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import type { PersonBox } from '../../types/hub';
 
 type ImageOnLoadEvent = Parameters<NonNullable<React.ComponentProps<typeof Image>['onLoad']>>[0];
 
 interface AuthImageProps {
-  uri: string;
-  token: string;
+  client?: HubClient | null;
+  snapshotName?: string | null;
+  cameraFrameTick?: number;
+  uri?: string | null;
+  token?: string | null;
   onUnauthorized?: (reason: string) => void;
   style?: StyleProp<ImageStyle>;
   containerStyle?: StyleProp<ViewStyle>;
@@ -29,12 +34,16 @@ interface AuthImageProps {
 }
 
 /**
- * Renders a Bearer-authenticated JPEG from `/api/snapshots/{name}` or `/api/camera.jpg`.
- * - Never embeds credentials in URLs.
- * - On native (iOS/Android), passes `Authorization: Bearer <token>` in `<Image source={{ headers }} />`.
- * - On web, fetches with `Authorization` header and creates a temporary ObjectURL.
+ * Renders an authenticated JPEG from `/api/snapshots/{name}` or `/api/camera.jpg`.
+ * - For encrypted homes (`client.encrypted === true`): fetches sealed bytes through
+ *   `SecureHubClient.request()` and renders `<Image source={{ uri: imageDataURI(r) }} />`
+ *   with zero plain-HTTP requests and zero `Authorization` headers.
+ * - For legacy/token homes: sends `Authorization: Bearer <token>` in headers only.
  */
 export function AuthImage({
+  client,
+  snapshotName,
+  cameraFrameTick,
   uri,
   token,
   onUnauthorized,
@@ -45,26 +54,80 @@ export function AuthImage({
   emptyLabel = 'Image unavailable',
 }: AuthImageProps) {
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
-  const sourceKey = `${uri}|${token}`;
+  const isEncrypted = Boolean(client?.encrypted);
+  const sourceKey = isEncrypted
+    ? `enc|${client?.baseUrl ?? ''}|${snapshotName ?? ''}|${cameraFrameTick ?? ''}`
+    : `tok|${uri ?? ''}|${token ?? ''}`;
+
   const [imgState, setImgState] = useState<{
     key: string;
-    webBlobUrl: string | null;
+    dataUri: string | null;
     loading: boolean;
     failed: boolean;
+    failMessage: string | null;
   }>({
     key: sourceKey,
-    webBlobUrl: null,
+    dataUri: null,
     loading: true,
     failed: false,
+    failMessage: null,
   });
 
   const activeState =
     imgState.key === sourceKey
       ? imgState
-      : { key: sourceKey, webBlobUrl: null, loading: true, failed: false };
+      : { key: sourceKey, dataUri: null, loading: true, failed: false, failMessage: null };
 
   useEffect(() => {
-    if (Platform.OS !== 'web') {
+    if (isEncrypted) {
+      if (!client) return;
+      let cancelled = false;
+
+      const load = async () => {
+        try {
+          const res = snapshotName
+            ? await client.fetchSnapshotDataUri?.(snapshotName)
+            : cameraFrameTick !== undefined
+            ? await client.fetchCameraFrameDataUri?.()
+            : undefined;
+          if (cancelled) return;
+          if (!res || res.status === 503 || !res.dataUri) {
+            setImgState({
+              key: sourceKey,
+              dataUri: null,
+              loading: false,
+              failed: true,
+              failMessage: res?.status === 503 ? 'Camera is off' : null,
+            });
+            return;
+          }
+          setImgState({
+            key: sourceKey,
+            dataUri: res.dataUri,
+            loading: false,
+            failed: false,
+            failMessage: null,
+          });
+        } catch {
+          if (!cancelled) {
+            setImgState({
+              key: sourceKey,
+              dataUri: null,
+              loading: false,
+              failed: true,
+              failMessage: null,
+            });
+          }
+        }
+      };
+
+      void load();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (Platform.OS !== 'web' || !uri || !token) {
       return;
     }
 
@@ -89,11 +152,23 @@ export function AuthImage({
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
-        setImgState({ key: sourceKey, webBlobUrl: objectUrl, loading: false, failed: false });
+        setImgState({
+          key: sourceKey,
+          dataUri: objectUrl,
+          loading: false,
+          failed: false,
+          failMessage: null,
+        });
       })
       .catch(() => {
         if (!cancelled) {
-          setImgState({ key: sourceKey, webBlobUrl: null, loading: false, failed: true });
+          setImgState({
+            key: sourceKey,
+            dataUri: null,
+            loading: false,
+            failed: true,
+            failMessage: null,
+          });
         }
       });
 
@@ -104,7 +179,7 @@ export function AuthImage({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [uri, token, sourceKey, onUnauthorized]);
+  }, [isEncrypted, client, snapshotName, cameraFrameTick, uri, token, sourceKey, onUnauthorized]);
 
   if (activeState.failed) {
     return (
@@ -116,20 +191,27 @@ export function AuthImage({
         ]}
       >
         <CameraOff size={22} color={glass.muted} />
-        <Text style={[styles.fallbackText, { color: glass.muted }]}>{emptyLabel}</Text>
+        <Text style={[styles.fallbackText, { color: glass.muted }]}>
+          {activeState.failMessage || emptyLabel}
+        </Text>
       </View>
     );
   }
 
-  const imageSource =
-    Platform.OS === 'web'
-      ? activeState.webBlobUrl
-        ? { uri: activeState.webBlobUrl }
-        : undefined
-      : {
-          uri,
-          headers: { Authorization: `Bearer ${token}` },
-        };
+  const imageSource = isEncrypted
+    ? activeState.dataUri
+      ? { uri: activeState.dataUri }
+      : undefined
+    : Platform.OS === 'web'
+    ? activeState.dataUri
+      ? { uri: activeState.dataUri }
+      : undefined
+    : uri && token
+    ? {
+        uri,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    : undefined;
 
   return (
     <View style={[styles.wrap, containerStyle]}>
@@ -141,17 +223,19 @@ export function AuthImage({
           onLoad={() =>
             setImgState((prev) => ({
               key: sourceKey,
-              webBlobUrl: prev.key === sourceKey ? prev.webBlobUrl : null,
+              dataUri: prev.key === sourceKey ? prev.dataUri : null,
               loading: false,
               failed: false,
+              failMessage: null,
             }))
           }
           onError={() =>
             setImgState({
               key: sourceKey,
-              webBlobUrl: null,
+              dataUri: null,
               loading: false,
               failed: true,
+              failMessage: null,
             })
           }
         />
@@ -166,8 +250,9 @@ export function AuthImage({
 }
 
 interface LiveCameraFeedProps {
+  client?: HubClient | null;
   baseUrl: string;
-  token: string;
+  token?: string | null;
   active: boolean;
   ok: boolean;
   statusText: string;
@@ -181,8 +266,7 @@ type NaturalDims = { width: number; height: number };
 
 /**
  * Computes the letterboxed image rectangle inside a container (`resizeMode="contain"`),
- * matching HackAtlonACIEE's `measure()` in `camera-view.tsx` so AI bounding boxes
- * sit accurately over detected persons regardless of phone screen aspect ratio.
+ * so AI bounding boxes sit accurately over detected persons regardless of aspect ratio.
  */
 function computeContainFit(
   container: { width: number; height: number },
@@ -204,14 +288,15 @@ function computeContainFit(
 }
 
 /**
- * Live authenticated `/api/camera.jpg` stream viewer compatible with iOS, Android, and Web.
- * - Uses true 2-slot double buffering on native so each JPEG frame is downloaded once and
- *   swapped instantaneously upon `onLoad` with zero flicker.
- * - Every `GET /api/camera.jpg` triggers `TouchViewer(5s)` & `PokeAI()` on Go,
- *   keeping AI inference active only while the Camera view is watched.
- * - Probes `401` responses after consecutive native image load failures.
+ * Live authenticated `/api/camera.jpg` viewer compatible with iOS, Android, and Web.
+ * - For encrypted homes (`client.encrypted === true`): polls `client.fetchCameraFrameDataUri()`
+ *   (`SecureHubClient.request('GET', '/api/camera.jpg')`) 2-4 times/sec while active and renders
+ *   `<Image source={{ uri: imageDataURI(r) }} />` (never `<Image source={{ uri, headers }}>` or MJPEG).
+ * - For legacy/token homes: uses 2-slot double-buffered authenticated `<Image>` on native and
+ *   fetch+ObjectURL on web.
  */
 export function LiveCameraFeed({
+  client,
   baseUrl,
   token,
   active,
@@ -223,13 +308,17 @@ export function LiveCameraFeed({
   frameIntervalMs = 350,
 }: LiveCameraFeedProps) {
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
+  const isEncrypted = Boolean(client?.encrypted);
   const [frameTick, setFrameTick] = useState(1);
 
-  // Web state
+  // Encrypted frame data URI
+  const [encryptedSrc, setEncryptedSrc] = useState<string | null>(null);
+
+  // Legacy web state
   const [webSrc, setWebSrc] = useState<string | null>(null);
   const activeUrlRef = useRef<string | null>(null);
 
-  // Native 2-slot double-buffer state
+  // Legacy native 2-slot double-buffer state
   const [slots, setSlots] = useState<[string | null, string | null]>([null, null]);
   const [visibleSlot, setVisibleSlot] = useState<0 | 1>(0);
   const visibleSlotRef = useRef<0 | 1>(0);
@@ -240,14 +329,75 @@ export function LiveCameraFeed({
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const consecutiveErrors = useRef(0);
 
-  const canStream = active && ok && Boolean(token);
+  const canStream =
+    active &&
+    ok &&
+    (isEncrypted ? Boolean(client?.fetchCameraFrameDataUri) : Boolean(token));
 
   useEffect(() => {
     visibleSlotRef.current = visibleSlot;
   }, [visibleSlot]);
 
+  // Encrypted frame polling loop (~2.85 fps while screen is focused & unpaused)
   useEffect(() => {
-    if (!canStream) {
+    if (!isEncrypted) return;
+    if (!canStream || !client?.fetchCameraFrameDataUri) {
+      const clearHandle = setTimeout(() => {
+        setEncryptedSrc(null);
+        setStreamError(null);
+      }, 0);
+      return () => clearTimeout(clearHandle);
+    }
+
+    let cancelled = false;
+    let loopTimer: ReturnType<typeof setTimeout> | null = null;
+    const fetchFrame = client.fetchCameraFrameDataUri.bind(client);
+
+    const step = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetchFrame();
+        if (cancelled) return;
+        if (res.status === 503) {
+          setEncryptedSrc(null);
+          setStreamError('Camera is off');
+          loopTimer = setTimeout(() => void step(), 2000);
+          return;
+        }
+        if (res.dataUri) {
+          setEncryptedSrc(res.dataUri);
+          setStreamError(null);
+        }
+        loopTimer = setTimeout(() => void step(), frameIntervalMs);
+      } catch (err) {
+        if (cancelled) return;
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 ||
+            err.code === 'phone_removed' ||
+            err.code === 'bad_reply' ||
+            err.code === 'invalid_key')
+        ) {
+          setStreamError(err.message);
+          return;
+        }
+        setStreamError(err instanceof Error ? err.message : 'Camera frame unavailable');
+        loopTimer = setTimeout(() => void step(), Math.max(1200, frameIntervalMs * 3));
+      }
+    };
+
+    void step();
+
+    return () => {
+      cancelled = true;
+      if (loopTimer) clearTimeout(loopTimer);
+    };
+  }, [isEncrypted, canStream, client, frameIntervalMs]);
+
+  // Legacy Bearer-token frame loop
+  useEffect(() => {
+    if (isEncrypted) return;
+    if (!canStream || !token) {
       if (pendingTimer.current) {
         clearTimeout(pendingTimer.current);
         pendingTimer.current = null;
@@ -332,7 +482,7 @@ export function LiveCameraFeed({
       clearTimeout(slotTimer);
       if (pendingTimer.current) clearTimeout(pendingTimer.current);
     };
-  }, [canStream, frameTick, baseUrl, token, frameIntervalMs, onUnauthorized]);
+  }, [isEncrypted, canStream, frameTick, baseUrl, token, frameIntervalMs, onUnauthorized]);
 
   useEffect(() => {
     return () => {
@@ -376,7 +526,7 @@ export function LiveCameraFeed({
       consecutiveErrors.current += 1;
       setStreamError('Frame unavailable');
 
-      if (consecutiveErrors.current >= 3) {
+      if (consecutiveErrors.current >= 3 && token) {
         void fetch(`${baseUrl}/api/camera.jpg`, {
           method: 'GET',
           headers: { Authorization: `Bearer ${token}` },
@@ -399,7 +549,11 @@ export function LiveCameraFeed({
   );
 
   const fit = useMemo(() => computeContainFit(layout, naturalDims), [layout, naturalDims]);
-  const hasVisibleFrame = Platform.OS === 'web' ? Boolean(webSrc) : Boolean(slots[visibleSlot]);
+  const hasVisibleFrame = isEncrypted
+    ? Boolean(encryptedSrc)
+    : Platform.OS === 'web'
+    ? Boolean(webSrc)
+    : Boolean(slots[visibleSlot]);
 
   if (!canStream) {
     return (
@@ -426,7 +580,26 @@ export function LiveCameraFeed({
         setLayout({ width, height });
       }}
     >
-      {Platform.OS === 'web' ? (
+      {isEncrypted ? (
+        encryptedSrc ? (
+          <Image
+            source={{ uri: encryptedSrc }}
+            style={StyleSheet.absoluteFill}
+            resizeMode="contain"
+            fadeDuration={0}
+            onLoad={(e) => {
+              const src = e.nativeEvent?.source;
+              if (src?.width && src?.height) {
+                setNaturalDims((prev) =>
+                  prev && prev.width === src.width && prev.height === src.height
+                    ? prev
+                    : { width: src.width, height: src.height }
+                );
+              }
+            }}
+          />
+        ) : null
+      ) : Platform.OS === 'web' ? (
         webSrc ? (
           <Image
             source={{ uri: webSrc }}
@@ -442,7 +615,7 @@ export function LiveCameraFeed({
         ) : null
       ) : (
         <>
-          {slots[0] ? (
+          {slots[0] && token ? (
             <Image
               key={`0-${slots[0]}`}
               source={{
@@ -458,7 +631,7 @@ export function LiveCameraFeed({
               onError={() => handleNativeError(0)}
             />
           ) : null}
-          {slots[1] ? (
+          {slots[1] && token ? (
             <Image
               key={`1-${slots[1]}`}
               source={{

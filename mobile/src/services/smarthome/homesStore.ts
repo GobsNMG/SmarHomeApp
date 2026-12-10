@@ -6,8 +6,10 @@ export const ACTIVE_HOME_STORAGE_KEY = '@smarthome_active_home_v1';
 export const LEGACY_SERVER_URL_STORAGE_KEY = '@smarthome_server_url_v1';
 export const LEGACY_SECURE_TOKEN_KEY = 'smarthome_api_bearer_token_v1';
 export const TOKEN_KEY_PREFIX = 'smarthome_token_';
+export const PHONE_KEY_PREFIX = 'smarthome_phonekey_';
 
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const HUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 
 export interface KeyValueStorageAdapter {
   getItem(key: string): Promise<string | null>;
@@ -21,9 +23,19 @@ export interface SecretStorageAdapter {
   deleteSecret(key: string): Promise<void>;
 }
 
+/**
+ * Strict per-home credentials union: an encrypted home carries ONLY its X25519 private key
+ * and pinned hub public key (never a Bearer token), so encrypted homes can never downgrade.
+ */
+export type HomeCredentials =
+  | { kind: 'token'; token: string }
+  | { kind: 'encrypted'; secretKey: string; hubKey: string };
+
 export interface BootstrapHomesResult {
   homes: StoredHome[];
   activeHome: StoredHome | null;
+  activeCredentials: HomeCredentials | null;
+  /** Convenience alias: non-null only when activeCredentials.kind === 'token'. */
   activeToken: string | null;
   legacyServerUrl: string | null;
 }
@@ -32,6 +44,8 @@ export interface RemoveHomeResult {
   removed: StoredHome | null;
   homes: StoredHome[];
   nextActiveHome: StoredHome | null;
+  nextActiveCredentials: HomeCredentials | null;
+  /** Convenience alias: non-null only when nextActiveCredentials.kind === 'token'. */
   nextActiveToken: string | null;
 }
 
@@ -45,6 +59,14 @@ export function tokenKeyForHome(phoneId: string): string {
     throw new Error('Invalid phoneId for secure token storage');
   }
   return `${TOKEN_KEY_PREFIX}${clean}`;
+}
+
+export function phoneKeyForHome(phoneId: string): string {
+  const clean = phoneId.trim();
+  if (!SAFE_ID_RE.test(clean)) {
+    throw new Error('Invalid phoneId for secure key storage');
+  }
+  return `${PHONE_KEY_PREFIX}${clean}`;
 }
 
 export function homeLabelFromUrl(rawUrl: string): string {
@@ -104,7 +126,20 @@ function sanitizeStoredHome(raw: unknown): StoredHome | null {
     typeof obj.pairedAt === 'string' && obj.pairedAt.trim()
       ? obj.pairedAt.trim()
       : new Date().toISOString();
-  const authKind: HomeAuthKind = obj.authKind === 'token' ? 'token' : 'paired';
+
+  const authKind: HomeAuthKind =
+    obj.authKind === 'encrypted'
+      ? 'encrypted'
+      : obj.authKind === 'token'
+      ? 'token'
+      : 'paired';
+
+  const rawHubKey = typeof obj.hubKey === 'string' ? obj.hubKey.trim() : '';
+  const hubKey = HUB_KEY_RE.test(rawHubKey) ? rawHubKey : undefined;
+  if (authKind === 'encrypted' && !hubKey) {
+    return null;
+  }
+
   const phoneName =
     typeof obj.phoneName === 'string' && obj.phoneName.trim()
       ? obj.phoneName.trim().slice(0, 40)
@@ -118,6 +153,9 @@ function sanitizeStoredHome(raw: unknown): StoredHome | null {
     pairedAt,
     authKind,
   };
+  if (hubKey) {
+    clean.hubKey = hubKey;
+  }
   if (phoneName) {
     clean.phoneName = phoneName;
   }
@@ -133,20 +171,29 @@ function stripToNonSecretHome(entry: StoredHome): StoredHome {
     pairedAt: entry.pairedAt,
     authKind: entry.authKind,
   };
+  if (entry.hubKey && HUB_KEY_RE.test(entry.hubKey.trim())) {
+    clean.hubKey = entry.hubKey.trim();
+  }
   if (entry.phoneName && entry.phoneName.trim()) {
     clean.phoneName = entry.phoneName.trim().slice(0, 40);
   }
   return clean;
 }
 
+function tokenFromCredentials(creds: HomeCredentials | null): string | null {
+  return creds?.kind === 'token' ? creds.token : null;
+}
+
 /**
  * Multi-home storage manager.
  *
  * Security invariants:
- * - Only non-secret `StoredHome` metadata is ever persisted in AsyncStorage (`@smarthome_homes_v1`).
- * - Each home's Bearer token is persisted separately in SecureStore under `smarthome_token_<phoneId>`
- *   (or RAM-only on web), avoiding SecureStore item size limits and preventing cross-home leakage.
- * - Handling 401 deletes ONLY the affected home's token and metadata, preserving all other homes.
+ * - Only non-secret `StoredHome` metadata (including public `hubKey`) is ever persisted
+ *   in AsyncStorage (`@smarthome_homes_v1`).
+ * - Encrypted phone private keys live exclusively in SecureStore under `smarthome_phonekey_<phoneId>`.
+ * - Legacy/token Bearer secrets live exclusively in SecureStore under `smarthome_token_<phoneId>`.
+ * - Handling 401 / `phone_removed` deletes ONLY the affected home's secret and metadata,
+ *   preserving all other homes.
  */
 export class HomesStore {
   private readonly kv: KeyValueStorageAdapter;
@@ -226,6 +273,46 @@ export class HomesStore {
     }
   }
 
+  async loadHomeSecretKey(phoneId: string): Promise<string | null> {
+    try {
+      const val = await this.secrets.getSecret(phoneKeyForHome(phoneId));
+      return val && val.trim() ? val.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async saveHomeSecretKey(phoneId: string, secretKey: string): Promise<void> {
+    const clean = secretKey.trim();
+    if (!clean) {
+      await this.deleteHomeSecretKey(phoneId);
+      return;
+    }
+    await this.secrets.setSecret(phoneKeyForHome(phoneId), clean);
+  }
+
+  async deleteHomeSecretKey(phoneId: string): Promise<void> {
+    try {
+      await this.secrets.deleteSecret(phoneKeyForHome(phoneId));
+    } catch {
+      // ignore missing key
+    }
+  }
+
+  async loadHomeCredentials(home: StoredHome): Promise<HomeCredentials | null> {
+    if (home.authKind === 'encrypted') {
+      if (!home.hubKey || !HUB_KEY_RE.test(home.hubKey)) {
+        return null;
+      }
+      const secretKey = await this.loadHomeSecretKey(home.phoneId);
+      if (!secretKey) return null;
+      return { kind: 'encrypted', secretKey, hubKey: home.hubKey };
+    }
+    const token = await this.loadHomeToken(home.phoneId);
+    if (!token) return null;
+    return { kind: 'token', token };
+  }
+
   async loadLegacyServerUrl(): Promise<string | null> {
     try {
       const val = await this.kv.getItem(LEGACY_SERVER_URL_STORAGE_KEY);
@@ -244,7 +331,7 @@ export class HomesStore {
   }
 
   /**
-   * Loads saved homes + active home token, performing one-time migration from legacy
+   * Loads saved homes + active home credentials, performing one-time migration from legacy
    * single-token storage (`smarthome_api_bearer_token_v1` + `@smarthome_server_url_v1`)
    * if present and no multi-home list exists yet.
    */
@@ -271,7 +358,6 @@ export class HomesStore {
           activeId = migrated.phoneId;
           await this.saveHomes(homes);
           await this.saveActiveHomeId(activeId);
-          // Delete legacy token only after durable write of the migrated home + token.
           await this.secrets.deleteSecret(LEGACY_SECURE_TOKEN_KEY).catch(() => {});
         } catch {
           // Invalid legacy URL: leave unmigrated and let ConnectScreen handle fresh setup.
@@ -280,7 +366,13 @@ export class HomesStore {
     }
 
     if (homes.length === 0) {
-      return { homes: [], activeHome: null, activeToken: null, legacyServerUrl };
+      return {
+        homes: [],
+        activeHome: null,
+        activeCredentials: null,
+        activeToken: null,
+        legacyServerUrl,
+      };
     }
 
     const orderedCandidates: StoredHome[] = [];
@@ -295,25 +387,33 @@ export class HomesStore {
     }
 
     for (const candidate of orderedCandidates) {
-      const token = await this.loadHomeToken(candidate.phoneId);
-      if (token) {
+      const creds = await this.loadHomeCredentials(candidate);
+      if (creds) {
         if (activeId !== candidate.phoneId) {
           await this.saveActiveHomeId(candidate.phoneId);
         }
         return {
           homes,
           activeHome: candidate,
-          activeToken: token,
+          activeCredentials: creds,
+          activeToken: tokenFromCredentials(creds),
           legacyServerUrl,
         };
       }
     }
 
-    return { homes, activeHome: null, activeToken: null, legacyServerUrl };
+    return {
+      homes,
+      activeHome: null,
+      activeCredentials: null,
+      activeToken: null,
+      legacyServerUrl,
+    };
   }
 
   /**
-   * Saves a paired or token home's secret to SecureStore and non-secret metadata to AsyncStorage.
+   * Saves a legacy paired or manual token home's Bearer token to SecureStore and non-secret
+   * metadata to AsyncStorage.
    */
   async addOrUpdateHome(
     entry: StoredHome,
@@ -321,8 +421,39 @@ export class HomesStore {
     setActive = true
   ): Promise<{ homes: StoredHome[]; activeHome: StoredHome }> {
     const cleanEntry = stripToNonSecretHome(entry);
-    // Validate key and persist token exclusively in SecretStorage BEFORE touching AsyncStorage.
     await this.saveHomeToken(cleanEntry.phoneId, token);
+
+    const existing = await this.loadHomes();
+    const idx = existing.findIndex((h) => h.phoneId === cleanEntry.phoneId);
+    const nextHomes =
+      idx >= 0
+        ? existing.map((h, i) => (i === idx ? cleanEntry : h))
+        : [...existing, cleanEntry];
+
+    await this.saveHomes(nextHomes);
+    if (setActive) {
+      await this.saveActiveHomeId(cleanEntry.phoneId);
+    }
+    await this.saveLegacyServerUrl(cleanEntry.activeHub);
+
+    return { homes: nextHomes, activeHome: cleanEntry };
+  }
+
+  /**
+   * Saves an encrypted home's phone private key strictly to SecureStore (`smarthome_phonekey_<id>`)
+   * and ONLY public metadata (`hubKey`, `home`, `hubs`, `activeHub`, `phoneId`) to AsyncStorage.
+   */
+  async addOrUpdateEncryptedHome(
+    entry: StoredHome,
+    secretKey: string,
+    setActive = true
+  ): Promise<{ homes: StoredHome[]; activeHome: StoredHome }> {
+    if (entry.authKind !== 'encrypted' || !entry.hubKey || !HUB_KEY_RE.test(entry.hubKey.trim())) {
+      throw new Error('Encrypted home requires authKind "encrypted" and a valid hubKey');
+    }
+    const cleanEntry = stripToNonSecretHome(entry);
+    await this.saveHomeSecretKey(cleanEntry.phoneId, secretKey);
+    await this.deleteHomeToken(cleanEntry.phoneId);
 
     const existing = await this.loadHomes();
     const idx = existing.findIndex((h) => h.phoneId === cleanEntry.phoneId);
@@ -428,22 +559,24 @@ export class HomesStore {
   }
 
   /**
-   * Switches the active home strictly to `phoneId` and loads ONLY its own token.
+   * Switches the active home strictly to `phoneId` and loads ONLY its own credentials.
    */
-  async selectActiveHome(phoneId: string): Promise<{ home: StoredHome; token: string } | null> {
+  async selectActiveHome(
+    phoneId: string
+  ): Promise<{ home: StoredHome; credentials: HomeCredentials; token: string | null } | null> {
     const homes = await this.loadHomes();
     const target = homes.find((h) => h.phoneId === phoneId);
     if (!target) return null;
-    const token = await this.loadHomeToken(target.phoneId);
-    if (!token) return null;
+    const credentials = await this.loadHomeCredentials(target);
+    if (!credentials) return null;
     await this.saveActiveHomeId(target.phoneId);
     await this.saveLegacyServerUrl(target.activeHub);
-    return { home: target, token };
+    return { home: target, credentials, token: tokenFromCredentials(credentials) };
   }
 
   /**
-   * Removes ONLY the specified home's token and metadata entry, preserving all other homes.
-   * If the removed home was active, falls back to the next remaining home with a stored token.
+   * Removes ONLY the specified home's secrets (token and/or phone key) and metadata entry,
+   * preserving all other homes. Falls back to the next remaining home with stored credentials.
    */
   async removeHome(phoneId: string): Promise<RemoveHomeResult> {
     const homes = await this.loadHomes();
@@ -451,35 +584,37 @@ export class HomesStore {
     const remaining = homes.filter((h) => h.phoneId !== phoneId);
     const currentActiveId = await this.loadActiveHomeId();
 
-    await this.deleteHomeToken(phoneId);
+    await Promise.all([this.deleteHomeToken(phoneId), this.deleteHomeSecretKey(phoneId)]);
     await this.saveHomes(remaining);
 
-    // If a different home was already active and still exists with a token, preserve it.
+    // If a different home was already active and still exists with credentials, preserve it.
     if (currentActiveId && currentActiveId !== phoneId) {
       const existingActive = remaining.find((h) => h.phoneId === currentActiveId);
       if (existingActive) {
-        const existingToken = await this.loadHomeToken(existingActive.phoneId);
-        if (existingToken) {
+        const existingCreds = await this.loadHomeCredentials(existingActive);
+        if (existingCreds) {
           return {
             removed,
             homes: remaining,
             nextActiveHome: existingActive,
-            nextActiveToken: existingToken,
+            nextActiveCredentials: existingCreds,
+            nextActiveToken: tokenFromCredentials(existingCreds),
           };
         }
       }
     }
 
     for (const candidate of remaining) {
-      const candidateToken = await this.loadHomeToken(candidate.phoneId);
-      if (candidateToken) {
+      const candidateCreds = await this.loadHomeCredentials(candidate);
+      if (candidateCreds) {
         await this.saveActiveHomeId(candidate.phoneId);
         await this.saveLegacyServerUrl(candidate.activeHub);
         return {
           removed,
           homes: remaining,
           nextActiveHome: candidate,
-          nextActiveToken: candidateToken,
+          nextActiveCredentials: candidateCreds,
+          nextActiveToken: tokenFromCredentials(candidateCreds),
         };
       }
     }
@@ -489,13 +624,14 @@ export class HomesStore {
       removed,
       homes: remaining,
       nextActiveHome: null,
+      nextActiveCredentials: null,
       nextActiveToken: null,
     };
   }
 
   /**
-   * Handles a 401 Unauthorized response for `phoneId`: deletes ONLY that home's token
-   * and metadata entry, preserves all other homes, and returns the exact user-facing notice.
+   * Handles a 401 Unauthorized / `phone_removed` response for `phoneId`: deletes ONLY that
+   * home's secret and metadata entry, preserves all other homes, and returns the exact notice.
    */
   async handleHomeUnauthorized(phoneId: string): Promise<UnauthorizedRemovalResult> {
     const result = await this.removeHome(phoneId);

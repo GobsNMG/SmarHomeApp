@@ -1,15 +1,26 @@
 import type { HubState } from '../../types/hub';
 import { SmartHomeHubClient } from './SmartHomeHubClient';
 import { parseApiError } from './parsers';
+import {
+  SecureHubError,
+  newPhoneKeys,
+  pairSecurely,
+  secretOf,
+  type FetchLike,
+  type PhoneKeys,
+} from './secureChannel';
 
 export const INVALID_QR_MESSAGE = 'This is not a SmartHome code';
 export const EXPIRED_CODE_MESSAGE =
   "The code expired or was already used. Tap Add phone on the Pi's screen again.";
 export const UNREACHABLE_HUB_MESSAGE =
   "Your phone can't reach the hub. Is it on the same Wi-Fi (or VPN) as the Pi?";
+export const BAD_PAIR_REPLY_MESSAGE = 'The reply did not come from the hub in the QR code.';
+export const BAD_HUB_REPLY_MESSAGE = 'The reply did not come from your hub.';
 
 const DEFAULT_PAIR_TIMEOUT_MS = 5_000;
 const BASE64URL_CODE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+export const BASE64URL_HUB_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 const PHONE_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const SCHEME_PREFIX_RE = /^https?:\/\//i;
 const DISALLOWED_AUTHORITY_CHARS_RE = /[/?#@\\\s]/;
@@ -18,6 +29,7 @@ export type PairingErrorCode =
   | 'invalid_qr'
   | 'expired_or_used'
   | 'conflict'
+  | 'bad_reply'
   | 'unreachable'
   | 'http_error'
   | 'invalid_response';
@@ -40,6 +52,7 @@ export interface PairingPayload {
   home: string;
   hubs: string[];
   code: string;
+  key?: string;
 }
 
 export interface PairingResponse {
@@ -56,6 +69,18 @@ export interface PairingResult {
   home: string;
   hubs: string[];
   activeHub: string;
+  pairedAt: string;
+}
+
+export interface EncryptedPairingResult {
+  secretKey: string;
+  keys: PhoneKeys;
+  phoneId: string;
+  phoneName: string;
+  home: string;
+  hubs: string[];
+  activeHub: string;
+  hubKey: string;
   pairedAt: string;
 }
 
@@ -116,8 +141,9 @@ function validatePairingHubUrl(raw: unknown): string {
 
 /**
  * Strictly validates the JSON QR payload displayed on the Raspberry Pi screen.
+ * Accepts an optional `key` (Pi's X25519 public key: exact 43-char base64url).
  * Throws PairingError('invalid_qr', 'This is not a SmartHome code') on any mismatch,
- * without ever echoing the raw QR payload or pairing code in the error message.
+ * without ever echoing the raw QR payload, key, or pairing code in the error message.
  */
 export function parsePairingPayload(raw: string): PairingPayload {
   if (typeof raw !== 'string' || !raw.trim()) {
@@ -157,17 +183,105 @@ export function parsePairingPayload(raw: string): PairingPayload {
     throw new PairingError('invalid_qr', INVALID_QR_MESSAGE);
   }
 
-  return {
+  let key: string | undefined;
+  if (obj.key !== undefined) {
+    if (typeof obj.key !== 'string' || !BASE64URL_HUB_KEY_RE.test(obj.key)) {
+      throw new PairingError('invalid_qr', INVALID_QR_MESSAGE);
+    }
+    key = obj.key;
+  }
+
+  const payload: PairingPayload = {
     type: 'smarthome-pair',
     v: 1,
     home: trimmedHome,
     hubs: validatedHubs,
     code: obj.code,
   };
+  if (key !== undefined) {
+    payload.key = key;
+  }
+  return payload;
 }
 
 /**
- * Exchanges a one-time QR pairing code for a per-phone Bearer token via `POST {hub}/api/pair`.
+ * Pairs this phone over the encrypted channel using a fresh per-home X25519 key pair.
+ * Never logs or returns secrets in errors, and never falls back to unencrypted token pairing.
+ */
+export async function pairEncryptedWithHub(
+  payload: PairingPayload,
+  opts: {
+    phoneName: string;
+    fetch?: FetchLike;
+    timeoutMs?: number;
+  }
+): Promise<EncryptedPairingResult> {
+  if (!payload.key || !BASE64URL_HUB_KEY_RE.test(payload.key)) {
+    throw new PairingError('invalid_qr', INVALID_QR_MESSAGE);
+  }
+
+  const cleanName = resolveDeviceName(opts.phoneName, null);
+  const keys = newPhoneKeys();
+
+  try {
+    const paired = await pairSecurely({
+      hubs: payload.hubs,
+      hubKey: payload.key,
+      code: payload.code,
+      name: cleanName,
+      keys,
+      fetch: opts.fetch,
+      timeoutMs: opts.timeoutMs ?? DEFAULT_PAIR_TIMEOUT_MS,
+    });
+
+    const phoneId = paired.id.trim();
+    if (!phoneId || !PHONE_ID_RE.test(phoneId)) {
+      throw new PairingError('bad_reply', BAD_PAIR_REPLY_MESSAGE);
+    }
+
+    const home = paired.home.trim().slice(0, 40) || payload.home;
+    const phoneName = paired.name.trim().slice(0, 40) || cleanName;
+
+    return {
+      secretKey: secretOf(keys),
+      keys,
+      phoneId,
+      phoneName,
+      home,
+      hubs: [...payload.hubs],
+      activeHub: paired.hub,
+      hubKey: payload.key,
+      pairedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    if (err instanceof PairingError) {
+      throw err;
+    }
+    if (err instanceof SecureHubError) {
+      switch (err.code) {
+        case 'invalid_key':
+          throw new PairingError('invalid_qr', INVALID_QR_MESSAGE);
+        case 'pair_refused':
+          if (err.status === 409) {
+            throw new PairingError('conflict', err.message, 409);
+          }
+          throw new PairingError('expired_or_used', EXPIRED_CODE_MESSAGE, err.status || 401);
+        case 'bad_reply':
+          throw new PairingError('bad_reply', BAD_PAIR_REPLY_MESSAGE);
+        case 'network':
+          throw new PairingError('unreachable', UNREACHABLE_HUB_MESSAGE);
+        case 'http':
+        default:
+          throw new PairingError('http_error', err.message, err.status);
+      }
+    }
+    throw new PairingError('unreachable', UNREACHABLE_HUB_MESSAGE);
+  }
+}
+
+/**
+ * Legacy (non-key QR) token pairing: exchanges a one-time QR pairing code for a per-phone
+ * Bearer token via `POST {hub}/api/pair`.
  *
  * Security & retry invariants:
  * - Never sends an Authorization header.
@@ -283,7 +397,7 @@ export async function pairWithHub(
 }
 
 /**
- * Verifies a newly issued token immediately against `GET /api/state` on the responding hub
+ * Verifies a newly issued Bearer token immediately against `GET /api/state` on the responding hub
  * before persisting the home locally.
  */
 export async function verifyPairedHub(

@@ -2,13 +2,16 @@ import { Image as ImageIcon, X } from 'lucide-react-native';
 import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import type { HubClient } from '../../services/smarthome/hubClient';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import { AuthImage } from './AuthImage';
 
 interface SnapshotModalProps {
   visible: boolean;
+  client: HubClient | null;
+  snapshotName: string | null;
   uri: string | null;
-  token: string;
+  token: string | null;
   caption?: string;
   isDark: boolean;
   onUnauthorized?: (reason: string) => void;
@@ -17,6 +20,8 @@ interface SnapshotModalProps {
 
 export function SnapshotModal({
   visible,
+  client,
+  snapshotName,
   uri,
   token,
   caption,
@@ -25,9 +30,10 @@ export function SnapshotModal({
   onClose,
 }: SnapshotModalProps) {
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
+  const hasMedia = client?.encrypted ? Boolean(snapshotName) : Boolean(uri && token);
 
   return (
-    <Modal visible={visible && Boolean(uri)} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={visible && hasMedia} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View
           style={[
@@ -48,8 +54,10 @@ export function SnapshotModal({
             </Pressable>
           </View>
 
-          {uri ? (
+          {hasMedia ? (
             <AuthImage
+              client={client}
+              snapshotName={snapshotName}
               uri={uri}
               token={token}
               onUnauthorized={onUnauthorized}

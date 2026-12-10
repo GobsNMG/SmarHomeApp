@@ -221,14 +221,24 @@ export function UsersPanel({
                         <Text style={[styles.userName, { color: glass.ink }]}>
                           {p.name}
                         </Text>
-                        {isThisPhone ? (
-                          <StatusPill
-                            isDark={isDark}
-                            tone="teal"
-                            label="This phone"
-                            compact
-                          />
-                        ) : null}
+                        <View style={styles.pillGroup}>
+                          {typeof p.encrypted === 'boolean' ? (
+                            <StatusPill
+                              isDark={isDark}
+                              tone={p.encrypted ? 'teal' : 'ochre'}
+                              label={p.encrypted ? 'Encrypted' : 'Not encrypted'}
+                              compact
+                            />
+                          ) : null}
+                          {isThisPhone ? (
+                            <StatusPill
+                              isDark={isDark}
+                              tone="teal"
+                              label="This phone"
+                              compact
+                            />
+                          ) : null}
+                        </View>
                       </View>
                       <Text style={[styles.userMeta, { color: glass.muted }]}>
                         {p.last_seen
@@ -368,6 +378,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+  },
+  pillGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   userName: {
     fontFamily: FONTS.bold,

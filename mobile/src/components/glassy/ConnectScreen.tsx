@@ -352,7 +352,7 @@ export function ConnectScreen({
             ) : null}
 
             <Text style={[styles.securityNote, { color: glass.muted }]}>
-              Each paired home receives its own token stored in hardware-backed SecureStore on Android/iOS (memory-only on Web), sent exclusively in Authorization headers.
+              Each paired home generates its own device key in hardware-backed SecureStore on Android/iOS (memory-only on Web), sealing traffic end-to-end with your Pi.
             </Text>
           </GlassCard>
         </ScrollView>

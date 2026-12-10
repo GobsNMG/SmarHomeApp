@@ -2,6 +2,7 @@ import { Flame, Lock, ShieldAlert, ThermometerSun, VolumeX } from 'lucide-react-
 import React from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import type { HubClient } from '../../services/smarthome/hubClient';
 import { fmtTime } from '../../services/smarthome/parsers';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import type { HubState } from '../../types/hub';
@@ -9,7 +10,8 @@ import { AuthImage } from './AuthImage';
 
 interface AlarmOverlayModalProps {
   state: HubState | null;
-  token: string;
+  client: HubClient | null;
+  token: string | null;
   snapshotUri: string | null;
   dismissedKey: string | null;
   isDark: boolean;
@@ -32,6 +34,7 @@ const ALARM_TITLES: Record<string, string> = {
  */
 export function AlarmOverlayModal({
   state,
+  client,
   token,
   snapshotUri,
   dismissedKey,
@@ -85,8 +88,10 @@ export function AlarmOverlayModal({
               {banner.at ? ` · ${fmtTime(banner.at)}` : ''}
             </Text>
 
-            {snapshotUri && banner.snapshot ? (
+            {banner.snapshot && (client?.encrypted || (snapshotUri && token)) ? (
               <AuthImage
+                client={client}
+                snapshotName={banner.snapshot}
                 uri={snapshotUri}
                 token={token}
                 onUnauthorized={onUnauthorized}
