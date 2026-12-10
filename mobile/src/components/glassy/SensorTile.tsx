@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, type ReactNode } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import { Animated, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import {
@@ -71,7 +71,7 @@ export function SensorTile({
   const isFilled = filled && (tone === 'teal' || tone === 'coral' || tone === 'ochre');
   const filledSpec = isFilled ? FILLED_TONES[tone] : null;
 
-  const pulseAnim = useRef(new Animated.Value(0)).current;
+  const [pulseAnim] = useState(() => new Animated.Value(0));
   useEffect(() => {
     if (!pulse) {
       pulseAnim.setValue(0);

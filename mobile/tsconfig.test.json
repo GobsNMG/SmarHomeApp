@@ -15,6 +15,8 @@
     "src/services/raspberry/**/*.ts",
     "src/services/providers/**/*.ts",
     "src/services/smarthome/parsers.ts",
+    "src/services/smarthome/pairing.ts",
+    "src/services/smarthome/homesStore.ts",
     "src/services/smarthome/SmartHomeHubClient.ts",
     "src/services/smarthome/LiveHubSync.ts",
     "src/types/**/*.ts"

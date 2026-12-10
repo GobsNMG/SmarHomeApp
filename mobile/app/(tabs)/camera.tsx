@@ -26,10 +26,18 @@ import {
 import type { Tone } from '../../src/types/hub';
 
 export default function CameraScreen() {
-  const { state, events, client, token, serverUrl, actions, logout } = useHub();
+  const { state, events, client, token, serverUrl, activeHome, actions, reportUnauthorized } =
+    useHub();
   const [isFocused, setIsFocused] = useState(true);
   const [paused, setPaused] = useState(false);
   const [manualTick, setManualTick] = useState(0);
+
+  const activeHomeId = activeHome?.phoneId ?? null;
+  const onCameraUnauthorized = useCallback(() => {
+    if (activeHomeId) {
+      reportUnauthorized(activeHomeId);
+    }
+  }, [activeHomeId, reportUnauthorized]);
 
   useFocusEffect(
     useCallback(() => {
@@ -41,7 +49,7 @@ export default function CameraScreen() {
   return (
     <ScreenShell>
       {({ isDark }) => {
-        if (!state || !client || !token) return null;
+        if (!state || !client || !token || !activeHome) return null;
         const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
         const c = state.camera;
         const { a, looking, persons } = aiView(state);
@@ -112,7 +120,7 @@ export default function CameraScreen() {
                 statusText={paused ? 'Stream paused by user' : statusText}
                 persons={persons}
                 isDark={isDark}
-                onUnauthorized={(reason) => void logout(reason)}
+                onUnauthorized={onCameraUnauthorized}
               />
 
               <View style={styles.controlsRow}>
@@ -163,7 +171,7 @@ export default function CameraScreen() {
                     isDark={isDark}
                     containerStyle={styles.manualImg}
                     resizeMode="contain"
-                    onUnauthorized={(reason) => void logout(reason)}
+                    onUnauthorized={onCameraUnauthorized}
                   />
                 </View>
               ) : null}
@@ -267,7 +275,7 @@ export default function CameraScreen() {
                           isDark={isDark}
                           containerStyle={styles.thumbImg}
                           resizeMode="cover"
-                          onUnauthorized={(reason) => void logout(reason)}
+                          onUnauthorized={onCameraUnauthorized}
                         />
                         <Text style={[styles.thumbTime, { color: glass.ink }]} numberOfLines={1}>
                           {fmtTime(ev.time)}

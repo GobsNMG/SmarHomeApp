@@ -1,8 +1,17 @@
-import { CreditCard, Radio, Trash2, UserCheck, UserPlus, UserX, X } from 'lucide-react-native';
+import {
+  CreditCard,
+  Radio,
+  Smartphone,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  UserX,
+  X,
+} from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { fmtTime } from '../../services/smarthome/parsers';
+import { fmtDateTime, fmtTime } from '../../services/smarthome/parsers';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import type { HubState, ResidentUser } from '../../types/hub';
 import { GlassCard } from './GlassCard';
@@ -11,6 +20,7 @@ import { StatusPill } from './StatusPill';
 interface UsersPanelProps {
   state: HubState;
   isDark: boolean;
+  activePhoneId?: string | null;
   onEnroll: () => void;
   onCancelEnroll: () => void;
   onToggleUser: (user: ResidentUser) => void;
@@ -19,11 +29,13 @@ interface UsersPanelProps {
 }
 
 /**
- * Residents & RFID card access management matching SmartHome/web UsersView.
+ * Residents & RFID card access management matching SmartHome/web UsersView,
+ * plus read-only list of paired phones from `state.phones`.
  */
 export function UsersPanel({
   state,
   isDark,
+  activePhoneId,
   onEnroll,
   onCancelEnroll,
   onToggleUser,
@@ -35,10 +47,9 @@ export function UsersPanel({
 
   useEffect(() => {
     if (!state.enroll) return;
-    setNowMs(Date.now());
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [state.enroll?.until]);
+  }, [state.enroll]);
 
   const enrollSecondsLeft = state.enroll
     ? Math.max(0, Math.round((Date.parse(state.enroll.until) - nowMs) / 1000))
@@ -170,6 +181,69 @@ export function UsersPanel({
           </View>
         )}
       </GlassCard>
+
+      {Array.isArray(state.phones) ? (
+        <GlassCard
+          isDark={isDark}
+          title="Paired Phones"
+          subtitle="Read-only list of phones paired with this hub (manage on the Pi screen)"
+          rightSlot={<Smartphone size={18} color={glass.teal} />}
+        >
+          {state.phones.length === 0 ? (
+            <View
+              style={[
+                styles.emptyBox,
+                { backgroundColor: glass.inner, borderColor: glass.line },
+              ]}
+            >
+              <Smartphone size={22} color={glass.muted} />
+              <Text style={[styles.emptyTitle, { color: glass.ink }]}>
+                No phones paired yet
+              </Text>
+              <Text style={[styles.emptySub, { color: glass.muted }]}>
+                On the Pi&apos;s screen: Users → Phones → Add phone.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.list}>
+              {state.phones.map((p) => {
+                const isThisPhone = Boolean(activePhoneId && p.id === activePhoneId);
+                return (
+                  <View
+                    key={p.id}
+                    style={[
+                      styles.userRow,
+                      { backgroundColor: glass.inner, borderColor: glass.line },
+                    ]}
+                  >
+                    <View style={styles.userInfo}>
+                      <View style={styles.userNameRow}>
+                        <Text style={[styles.userName, { color: glass.ink }]}>
+                          {p.name}
+                        </Text>
+                        {isThisPhone ? (
+                          <StatusPill
+                            isDark={isDark}
+                            tone="teal"
+                            label="This phone"
+                            compact
+                          />
+                        ) : null}
+                      </View>
+                      <Text style={[styles.userMeta, { color: glass.muted }]}>
+                        {p.last_seen
+                          ? `Last seen ${fmtDateTime(p.last_seen)}`
+                          : 'Never seen'}
+                        {p.paired ? ` · Paired ${fmtDateTime(p.paired)}` : ''}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </GlassCard>
+      ) : null}
 
       {state.sim ? (
         <GlassCard

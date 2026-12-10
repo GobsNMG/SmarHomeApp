@@ -35,7 +35,7 @@ type SecuritySection = 'protection' | 'users';
 
 export default function SecurityScreen() {
   const router = useRouter();
-  const { state, client, actions, phase } = useHub();
+  const { state, client, activeHome, actions, phase } = useHub();
   const [section, setSection] = useState<SecuritySection>('protection');
   const [testVerdict, setTestVerdict] = useState<string | null>(null);
 
@@ -167,6 +167,7 @@ export default function SecurityScreen() {
               <UsersPanel
                 state={state}
                 isDark={isDark}
+                activePhoneId={activeHome?.phoneId}
                 onEnroll={() => void handleEnroll()}
                 onCancelEnroll={() =>
                   void actions.run(() => client.cancelEnroll(), 'Enrollment cancelled')

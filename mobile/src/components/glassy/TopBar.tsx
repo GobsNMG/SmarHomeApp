@@ -1,4 +1,4 @@
-import { Bell, Home, Moon, Settings2, Sun } from 'lucide-react-native';
+import { Bell, ChevronDown, Home, Moon, Settings2, Sun } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -16,15 +16,18 @@ interface TopBarProps {
   state: HubState | null;
   phase: ConnectionPhase;
   isDark: boolean;
+  homeName?: string;
+  homesCount?: number;
   unreadAlerts?: number;
   onToggleTheme: () => void;
   onOpenAlerts?: () => void;
   onOpenSettings: () => void;
+  onOpenHomeSwitcher?: () => void;
 }
 
 /**
  * Mobile Glassy header bar preserving HackAtlonACIEE's top-bar identity:
- * - SmartHome mark, live ticking clock & greeting
+ * - Active home switcher trigger, live ticking clock & greeting
  * - Status chips (Arduino link, signatures, security mode)
  * - Light/Dark theme switch, Alerts Bell with unread dot, and Settings shortcut
  */
@@ -32,10 +35,13 @@ export function TopBar({
   state,
   phase,
   isDark,
+  homeName,
+  homesCount = 1,
   unreadAlerts = 0,
   onToggleTheme,
   onOpenAlerts,
   onOpenSettings,
+  onOpenHomeSwitcher,
 }: TopBarProps) {
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
   const connected = phase === 'online';
@@ -47,6 +53,7 @@ export function TopBar({
     return () => clearInterval(timer);
   }, []);
 
+  const displayName = homeName?.trim() || state?.home?.trim() || 'SmartHome';
   const subtitle = state
     ? homeSummary(state)
     : phase === 'connecting'
@@ -65,20 +72,45 @@ export function TopBar({
       ]}
     >
       <View style={styles.topRow}>
-        <View style={styles.brandGroup}>
+        <Pressable
+          onPress={onOpenHomeSwitcher}
+          disabled={!onOpenHomeSwitcher}
+          accessibilityLabel={`Switch home, active home ${displayName}`}
+          style={({ pressed }) => [
+            styles.brandGroup,
+            { opacity: onOpenHomeSwitcher && pressed ? 0.72 : 1 },
+          ]}
+        >
           <View style={[styles.mark, { backgroundColor: glass.primary }]}>
             <Home size={18} color={glass.onPrimary} />
           </View>
           <View style={styles.titleCol}>
             <View style={styles.titleRow}>
-              <Text style={[styles.brand, { color: glass.ink }]}>SmartHome</Text>
+              <Text style={[styles.brand, { color: glass.ink }]} numberOfLines={1}>
+                {displayName}
+              </Text>
+              {onOpenHomeSwitcher ? (
+                <View
+                  style={[
+                    styles.switcherPill,
+                    { backgroundColor: glass.inner, borderColor: glass.line },
+                  ]}
+                >
+                  {homesCount > 1 ? (
+                    <Text style={[styles.switcherCount, { color: glass.muted }]}>
+                      {homesCount}
+                    </Text>
+                  ) : null}
+                  <ChevronDown size={13} color={glass.muted} />
+                </View>
+              ) : null}
               <Text style={[styles.clock, { color: glass.muted }]}>{fmtClock(now)}</Text>
             </View>
             <Text style={[styles.summary, { color: glass.muted }]} numberOfLines={1}>
               {greeting(now)} · {subtitle}
             </Text>
           </View>
-        </View>
+        </Pressable>
 
         <View style={styles.iconActions}>
           <Pressable
@@ -198,13 +230,27 @@ const styles = StyleSheet.create({
   },
   titleRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: 8,
+    alignItems: 'center',
+    gap: 6,
   },
   brand: {
     fontFamily: FONTS.extrabold,
     fontSize: 16,
     letterSpacing: -0.3,
+    flexShrink: 1,
+  },
+  switcherPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  switcherCount: {
+    fontFamily: FONTS.bold,
+    fontSize: 10,
   },
   clock: {
     fontFamily: FONTS.semibold,

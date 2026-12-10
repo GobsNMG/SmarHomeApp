@@ -29,6 +29,8 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {
+    homes,
+    activeHome,
     state,
     phase,
     isDark,
@@ -36,6 +38,7 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
     unreadAlerts,
     toggleTheme,
     openAlertsModal,
+    openHomeSwitcher,
     refreshNow,
     reconnect,
   } = useHub();
@@ -76,10 +79,13 @@ export function ScreenShell({ children, waitForState = true }: ScreenShellProps)
           state={state}
           phase={phase}
           isDark={isDark}
+          homeName={activeHome?.home}
+          homesCount={homes.length}
           unreadAlerts={unreadAlerts}
           onToggleTheme={toggleTheme}
           onOpenAlerts={openAlertsModal}
           onOpenSettings={() => router.push('/settings')}
+          onOpenHomeSwitcher={openHomeSwitcher}
         />
 
         {waitForState && !state ? (

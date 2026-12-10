@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useRef } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -65,8 +65,8 @@ export function CircularGauge({
   const rawId = useId();
   const gradId = useMemo(() => `gauge-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [rawId]);
 
-  const fadeAnim = useRef(new Animated.Value(0.85)).current;
-  const scaleAnim = useRef(new Animated.Value(0.97)).current;
+  const [fadeAnim] = useState(() => new Animated.Value(0.85));
+  const [scaleAnim] = useState(() => new Animated.Value(0.97));
 
   useEffect(() => {
     Animated.parallel([

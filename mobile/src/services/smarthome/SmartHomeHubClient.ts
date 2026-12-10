@@ -271,6 +271,14 @@ export class SmartHomeHubClient {
     });
   }
 
+  // ---- Paired phones POST commands ----
+
+  removePhone(id: string, pin: string): Promise<{ ok: boolean }> {
+    return this.requestJSON('POST', `/api/phones/${encodeURIComponent(id)}/remove`, {
+      body: { pin },
+    });
+  }
+
   // ---- Simulator POST commands ----
 
   simRfid(tag: string): Promise<{ ok: boolean }> {

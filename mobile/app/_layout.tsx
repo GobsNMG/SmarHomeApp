@@ -13,21 +13,11 @@ import { ActivityIndicator, View } from 'react-native';
 import { PaperProvider } from 'react-native-paper';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { ConnectScreen } from '../src/components/glassy/ConnectScreen';
 import { GlassBackdrop } from '../src/components/glassy/GlassBackdrop';
 import { HubProvider, useHub } from '../src/context/HubContext';
 
 function RootNavigator() {
-  const {
-    hydrated,
-    authenticated,
-    serverUrl,
-    authNotice,
-    appTheme,
-    isDark,
-    toggleTheme,
-    connect,
-  } = useHub();
+  const { hydrated, authenticated, appTheme, isDark } = useHub();
 
   if (!hydrated) {
     return (
@@ -42,23 +32,27 @@ function RootNavigator() {
   return (
     <PaperProvider theme={appTheme.paper}>
       <StatusBar style={isDark ? 'light' : 'dark'} />
-      {!authenticated ? (
-        <ConnectScreen
-          initialServerUrl={serverUrl}
-          authNotice={authNotice}
-          isDark={isDark}
-          onToggleTheme={toggleTheme}
-          onConnect={connect}
-        />
-      ) : (
-        <Stack screenOptions={{ headerShown: false, animation: 'fade' }}>
+      <Stack screenOptions={{ headerShown: false, animation: 'fade' }}>
+        <Stack.Protected guard={authenticated} redirectTo="connect">
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="settings" options={{ headerShown: false }} />
           <Stack.Screen name="users" options={{ headerShown: false }} />
           <Stack.Screen name="kiosk" options={{ headerShown: false }} />
-          <Stack.Screen name="+not-found" options={{ headerShown: false }} />
-        </Stack>
-      )}
+        </Stack.Protected>
+
+        <Stack.Protected guard={!authenticated} redirectTo="(tabs)">
+          <Stack.Screen name="connect" options={{ headerShown: false }} />
+        </Stack.Protected>
+
+        <Stack.Screen
+          name="pair"
+          options={{
+            headerShown: false,
+            presentation: 'modal',
+          }}
+        />
+        <Stack.Screen name="+not-found" options={{ headerShown: false }} />
+      </Stack>
     </PaperProvider>
   );
 }

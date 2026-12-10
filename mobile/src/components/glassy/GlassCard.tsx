@@ -1,5 +1,5 @@
 import { BlurView } from 'expo-blur';
-import React, { useEffect, useRef, type ReactNode } from 'react';
+import React, { useEffect, useState, type ReactNode } from 'react';
 import {
   Animated,
   Platform,
@@ -51,7 +51,7 @@ export function GlassCard({
   const toneColors = tone ? getTonePalette(tone, glass) : null;
   const surfaceColor = raised ? glass.raised : glass.card;
 
-  const pulseAnim = useRef(new Animated.Value(0)).current;
+  const [pulseAnim] = useState(() => new Animated.Value(0));
   useEffect(() => {
     if (!pulse) {
       pulseAnim.setValue(0);

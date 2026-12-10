@@ -1,5 +1,5 @@
 import { X } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
@@ -24,18 +24,26 @@ export function TextPromptModal({
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
   const [value, setValue] = useState('');
 
-  useEffect(() => {
-    if (visible) setValue('');
-  }, [visible]);
+  const handleCancel = () => {
+    setValue('');
+    onCancel();
+  };
 
   const submit = () => {
     const clean = value.trim();
     if (!clean) return;
+    setValue('');
     onSubmit(clean);
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onShow={() => setValue('')}
+      onRequestClose={handleCancel}
+    >
       <View style={styles.backdrop}>
         <View
           style={[
@@ -46,7 +54,7 @@ export function TextPromptModal({
           <View style={styles.headRow}>
             <Text style={[styles.title, { color: glass.ink }]}>{title}</Text>
             <Pressable
-              onPress={onCancel}
+              onPress={handleCancel}
               style={[styles.closeBtn, { backgroundColor: glass.inner, borderColor: glass.line }]}
             >
               <X size={18} color={glass.muted} />
@@ -73,7 +81,7 @@ export function TextPromptModal({
 
           <View style={styles.footerRow}>
             <Pressable
-              onPress={onCancel}
+              onPress={handleCancel}
               style={[
                 styles.btn,
                 { backgroundColor: glass.inner, borderColor: glass.line },

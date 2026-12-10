@@ -4,7 +4,6 @@ import {
   HistoryResponse,
   SensorName,
   SensorSnapshot,
-  SystemStatusResponse,
   TimeRange,
   WebSocketIncomingMessage,
   WebSocketState,

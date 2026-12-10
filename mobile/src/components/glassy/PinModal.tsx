@@ -1,5 +1,5 @@
 import { Delete, ShieldCheck, X } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
@@ -24,9 +24,17 @@ export function PinModal({
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
   const [pin, setPin] = useState('');
 
-  useEffect(() => {
-    if (visible) setPin('');
-  }, [visible]);
+  const handleCancel = () => {
+    setPin('');
+    onCancel();
+  };
+
+  const handleSubmit = () => {
+    if (pin.length === 0) return;
+    const current = pin;
+    setPin('');
+    onSubmit(current);
+  };
 
   const pressKey = (k: string) => {
     if (k === 'Clear') {
@@ -41,7 +49,13 @@ export function PinModal({
   };
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onShow={() => setPin('')}
+      onRequestClose={handleCancel}
+    >
       <View style={styles.backdrop}>
         <View
           style={[
@@ -59,7 +73,7 @@ export function PinModal({
               <Text style={[styles.title, { color: glass.ink }]}>{title}</Text>
             </View>
             <Pressable
-              onPress={onCancel}
+              onPress={handleCancel}
               accessibilityLabel="Cancel PIN dialog"
               style={[styles.closeBtn, { backgroundColor: glass.inner, borderColor: glass.line }]}
             >
@@ -114,7 +128,7 @@ export function PinModal({
 
           <View style={styles.footerRow}>
             <Pressable
-              onPress={onCancel}
+              onPress={handleCancel}
               style={[
                 styles.actionBtn,
                 { backgroundColor: glass.inner, borderColor: glass.line },
@@ -124,7 +138,7 @@ export function PinModal({
             </Pressable>
             <Pressable
               disabled={pin.length === 0}
-              onPress={() => onSubmit(pin)}
+              onPress={handleSubmit}
               style={[
                 styles.actionBtn,
                 {

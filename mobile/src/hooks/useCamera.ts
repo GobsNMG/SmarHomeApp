@@ -57,14 +57,25 @@ export function useCamera() {
   }, [apiClient, isPiMode, refreshAll]);
 
   useEffect(() => {
-    if (!configLoaded) return;
-    if (isPiMode) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    loadStatus();
-  }, [configLoaded, isPiMode, loadStatus]);
+    if (!configLoaded || isPiMode) return;
+    let cancelled = false;
+    void apiClient
+      .getCameraStatus()
+      .then((data) => {
+        if (cancelled) return;
+        setError(null);
+        setBackendCamera(data);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to fetch camera status');
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiClient, configLoaded, isPiMode]);
 
   return {
     camera: isPiMode ? cameraStatus : backendCamera,

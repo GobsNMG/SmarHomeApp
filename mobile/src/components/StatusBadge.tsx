@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
 import { useSettings } from '../context/SettingsContext';
 import {
@@ -17,7 +17,7 @@ interface StatusBadgeProps {
 export function StatusBadge({ status, labelOverride, compact = false }: StatusBadgeProps) {
   const { theme } = useSettings();
   const visuals = getStatusVisuals(status, theme.colors);
-  const pulse = useRef(new Animated.Value(1)).current;
+  const [pulse] = useState(() => new Animated.Value(1));
   const shouldPulse = status === 'critical' || status === 'connecting' || status === 'error';
 
   useEffect(() => {

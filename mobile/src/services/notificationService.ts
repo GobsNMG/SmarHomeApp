@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import { isRunningInExpoGo } from 'expo';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
+import { AndroidImportance } from 'expo-notifications';
 import Constants from 'expo-constants';
 import { AlertRecord } from '../types/smarthome';
 
@@ -22,7 +23,7 @@ export async function initializeNotifications(): Promise<string | null> {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('critical-alerts', {
       name: 'Critical Smart Home Alerts',
-      importance: Notifications.AndroidImportance.MAX,
+      importance: AndroidImportance.MAX,
       vibrationPattern: [0, 300, 150, 300],
       lightColor: '#EF4444',
       sound: 'default',

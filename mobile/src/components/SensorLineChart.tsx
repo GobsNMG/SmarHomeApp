@@ -25,7 +25,7 @@ interface SensorLineChartProps {
   height?: number;
 }
 
-function buildSmoothPath(points: Array<{ x: number; y: number }>): string {
+function buildSmoothPath(points: { x: number; y: number }[]): string {
   if (points.length === 0) return '';
   if (points.length === 1) {
     return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;

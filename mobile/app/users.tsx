@@ -17,7 +17,7 @@ import type { ResidentUser } from '../src/types/hub';
 export default function UsersScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { state, client, isDark, actions } = useHub();
+  const { state, client, activeHome, isDark, actions } = useHub();
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
 
   const goBackSafely = () => {
@@ -100,6 +100,7 @@ export default function UsersScreen() {
           <UsersPanel
             state={state}
             isDark={isDark}
+            activePhoneId={activeHome?.phoneId}
             onEnroll={() => void handleEnroll()}
             onCancelEnroll={() =>
               void actions.run(() => client.cancelEnroll(), 'Enrollment cancelled')

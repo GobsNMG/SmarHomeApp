@@ -172,7 +172,10 @@ export function SmartHomeProvider({ children }: { children: React.ReactNode }) {
   const wsRef = useRef<SmartHomeWebSocket | null>(null);
   const piServiceRef = useRef<RealtimeSensorService | null>(null);
   const notifEnabledRef = useRef<boolean>(clientConfig.localNotificationsEnabled);
-  notifEnabledRef.current = clientConfig.localNotificationsEnabled;
+
+  useEffect(() => {
+    notifEnabledRef.current = clientConfig.localNotificationsEnabled;
+  }, [clientConfig.localNotificationsEnabled]);
 
   const synthesizedPiSettings = useMemo<RuntimeSettings>(
     () => ({
@@ -422,16 +425,20 @@ export function SmartHomeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!configLoaded) return;
 
+    let cancelled = false;
     // Reset transient state when switching providers/endpoints
-    setSensors(EMPTY_SENSORS);
-    setSystemStatus(null);
-    setAlerts([]);
-    setMotionEvents([]);
-    setCameraStatus(INITIAL_CAMERA_STATUS);
-    setPiTelemetry(null);
-    setLastSyncTimestamp(null);
-    setError(null);
-    setLoading(true);
+    const resetTimer = setTimeout(() => {
+      if (cancelled) return;
+      setSensors(EMPTY_SENSORS);
+      setSystemStatus(null);
+      setAlerts([]);
+      setMotionEvents([]);
+      setCameraStatus(INITIAL_CAMERA_STATUS);
+      setPiTelemetry(null);
+      setLastSyncTimestamp(null);
+      setError(null);
+      setLoading(true);
+    }, 0);
 
     if (clientConfig.providerMode === 'raspberry_pi_ssh') {
       const piService = new RealtimeSensorService(
@@ -468,6 +475,8 @@ export function SmartHomeProvider({ children }: { children: React.ReactNode }) {
       });
 
       return () => {
+        cancelled = true;
+        clearTimeout(resetTimer);
         unsubscribe();
         piService.disconnect();
         if (piServiceRef.current === piService) {
@@ -477,7 +486,11 @@ export function SmartHomeProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Future / production FastAPI + WebSocket provider
-    refreshAll();
+    const initialRefreshTimer = setTimeout(() => {
+      if (!cancelled) {
+        void refreshAll();
+      }
+    }, 0);
     const ws = new SmartHomeWebSocket(clientConfig.serverIp, clientConfig.serverPort, {
       onStateChange: (state) => {
         setWsState(state);
@@ -513,6 +526,9 @@ export function SmartHomeProvider({ children }: { children: React.ReactNode }) {
     ws.connect();
 
     return () => {
+      cancelled = true;
+      clearTimeout(resetTimer);
+      clearTimeout(initialRefreshTimer);
       ws.disconnect();
       wsRef.current = null;
     };

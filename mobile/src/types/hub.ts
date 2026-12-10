@@ -61,6 +61,30 @@ export interface ResidentUser {
   last_seen?: string | null;
 }
 
+export interface PairedPhone {
+  id: string;
+  name: string;
+  paired: string;
+  last_seen?: string | null;
+}
+
+export type HomeAuthKind = 'paired' | 'token';
+
+/**
+ * Non-secret metadata for a configured SmartHome hub (stored in AsyncStorage).
+ * Bearer tokens are NEVER stored on this object — they live exclusively in SecureStore
+ * (or process RAM on web) keyed by `smarthome_token_<phoneId>`.
+ */
+export interface StoredHome {
+  phoneId: string;
+  home: string;
+  hubs: string[];
+  activeHub: string;
+  pairedAt: string;
+  authKind: HomeAuthKind;
+  phoneName?: string;
+}
+
 export interface LinkStats {
   frames: number;
   bad_sig: number;
@@ -176,6 +200,7 @@ export interface SystemDiagnostics {
 
 export interface HubState {
   now?: string;
+  home?: string;
   link: HubLinkState;
   sensors: HubSensorsState | null;
   door: HubDoorState;
@@ -183,6 +208,7 @@ export interface HubState {
   appliances: Appliance[];
   power_w: number;
   users: ResidentUser[];
+  phones?: PairedPhone[];
   enroll: { name: string; until: string } | null;
   banner: HubBanner | null;
   camera: HubCameraState;

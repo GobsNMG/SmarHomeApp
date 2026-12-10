@@ -1,5 +1,5 @@
 import { CameraOff } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -12,10 +12,10 @@ import {
   type ViewStyle,
 } from 'react-native';
 
-type ImageOnLoadEvent = Parameters<NonNullable<React.ComponentProps<typeof Image>['onLoad']>>[0];
-
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import type { PersonBox } from '../../types/hub';
+
+type ImageOnLoadEvent = Parameters<NonNullable<React.ComponentProps<typeof Image>['onLoad']>>[0];
 
 interface AuthImageProps {
   uri: string;
@@ -45,14 +45,25 @@ export function AuthImage({
   emptyLabel = 'Image unavailable',
 }: AuthImageProps) {
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
-  const [webBlobUrl, setWebBlobUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
+  const sourceKey = `${uri}|${token}`;
+  const [imgState, setImgState] = useState<{
+    key: string;
+    webBlobUrl: string | null;
+    loading: boolean;
+    failed: boolean;
+  }>({
+    key: sourceKey,
+    webBlobUrl: null,
+    loading: true,
+    failed: false,
+  });
+
+  const activeState =
+    imgState.key === sourceKey
+      ? imgState
+      : { key: sourceKey, webBlobUrl: null, loading: true, failed: false };
 
   useEffect(() => {
-    setFailed(false);
-    setLoading(true);
-
     if (Platform.OS !== 'web') {
       return;
     }
@@ -78,13 +89,11 @@ export function AuthImage({
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
-        setWebBlobUrl(objectUrl);
-        setLoading(false);
+        setImgState({ key: sourceKey, webBlobUrl: objectUrl, loading: false, failed: false });
       })
       .catch(() => {
         if (!cancelled) {
-          setFailed(true);
-          setLoading(false);
+          setImgState({ key: sourceKey, webBlobUrl: null, loading: false, failed: true });
         }
       });
 
@@ -95,9 +104,9 @@ export function AuthImage({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [uri, token, onUnauthorized]);
+  }, [uri, token, sourceKey, onUnauthorized]);
 
-  if (failed) {
+  if (activeState.failed) {
     return (
       <View
         style={[
@@ -114,8 +123,8 @@ export function AuthImage({
 
   const imageSource =
     Platform.OS === 'web'
-      ? webBlobUrl
-        ? { uri: webBlobUrl }
+      ? activeState.webBlobUrl
+        ? { uri: activeState.webBlobUrl }
         : undefined
       : {
           uri,
@@ -129,14 +138,25 @@ export function AuthImage({
           source={imageSource}
           style={[styles.image, style]}
           resizeMode={resizeMode}
-          onLoad={() => setLoading(false)}
-          onError={() => {
-            setLoading(false);
-            setFailed(true);
-          }}
+          onLoad={() =>
+            setImgState((prev) => ({
+              key: sourceKey,
+              webBlobUrl: prev.key === sourceKey ? prev.webBlobUrl : null,
+              loading: false,
+              failed: false,
+            }))
+          }
+          onError={() =>
+            setImgState({
+              key: sourceKey,
+              webBlobUrl: null,
+              loading: false,
+              failed: true,
+            })
+          }
         />
       ) : null}
-      {loading ? (
+      {activeState.loading ? (
         <View style={styles.loaderOverlay} pointerEvents="none">
           <ActivityIndicator color={glass.primary} />
         </View>
@@ -213,7 +233,6 @@ export function LiveCameraFeed({
   const [slots, setSlots] = useState<[string | null, string | null]>([null, null]);
   const [visibleSlot, setVisibleSlot] = useState<0 | 1>(0);
   const visibleSlotRef = useRef<0 | 1>(0);
-  visibleSlotRef.current = visibleSlot;
 
   const [naturalDims, setNaturalDims] = useState<NaturalDims | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -224,15 +243,21 @@ export function LiveCameraFeed({
   const canStream = active && ok && Boolean(token);
 
   useEffect(() => {
+    visibleSlotRef.current = visibleSlot;
+  }, [visibleSlot]);
+
+  useEffect(() => {
     if (!canStream) {
       if (pendingTimer.current) {
         clearTimeout(pendingTimer.current);
         pendingTimer.current = null;
       }
-      setSlots([null, null]);
-      setStreamError(null);
       consecutiveErrors.current = 0;
-      return;
+      const clearHandle = setTimeout(() => {
+        setSlots([null, null]);
+        setStreamError(null);
+      }, 0);
+      return () => clearTimeout(clearHandle);
     }
 
     let cancelled = false;
@@ -291,16 +316,20 @@ export function LiveCameraFeed({
     }
 
     // Native (Android & iOS): write next frame URL into the hidden buffer slot.
-    const nextSlot: 0 | 1 = visibleSlotRef.current === 0 ? 1 : 0;
     const nextUri = `${baseUrl}/api/camera.jpg?cb=${frameTick}`;
-    setSlots((prev) => {
-      const copy: [string | null, string | null] = [prev[0], prev[1]];
-      copy[nextSlot] = nextUri;
-      return copy;
-    });
+    const slotTimer = setTimeout(() => {
+      if (cancelled) return;
+      const nextSlot: 0 | 1 = visibleSlotRef.current === 0 ? 1 : 0;
+      setSlots((prev) => {
+        const copy: [string | null, string | null] = [prev[0], prev[1]];
+        copy[nextSlot] = nextUri;
+        return copy;
+      });
+    }, 0);
 
     return () => {
       cancelled = true;
+      clearTimeout(slotTimer);
       if (pendingTimer.current) clearTimeout(pendingTimer.current);
     };
   }, [canStream, frameTick, baseUrl, token, frameIntervalMs, onUnauthorized]);
@@ -317,51 +346,57 @@ export function LiveCameraFeed({
     };
   }, []);
 
-  const handleNativeLoad = (slotIndex: 0 | 1, e: ImageOnLoadEvent) => {
-    const src = e.nativeEvent?.source;
-    if (src?.width && src?.height) {
-      setNaturalDims((prev) =>
-        prev && prev.width === src.width && prev.height === src.height
-          ? prev
-          : { width: src.width, height: src.height }
-      );
-    }
-    consecutiveErrors.current = 0;
-    setStreamError(null);
-    setVisibleSlot(slotIndex);
+  const handleNativeLoad = useCallback(
+    (slotIndex: 0 | 1, e: ImageOnLoadEvent) => {
+      const src = e.nativeEvent?.source;
+      if (src?.width && src?.height) {
+        setNaturalDims((prev) =>
+          prev && prev.width === src.width && prev.height === src.height
+            ? prev
+            : { width: src.width, height: src.height }
+        );
+      }
+      consecutiveErrors.current = 0;
+      setStreamError(null);
+      setVisibleSlot(slotIndex);
 
-    if (pendingTimer.current) clearTimeout(pendingTimer.current);
-    pendingTimer.current = setTimeout(() => {
-      setFrameTick((t) => t + 1);
-    }, frameIntervalMs);
-  };
+      if (pendingTimer.current) clearTimeout(pendingTimer.current);
+      pendingTimer.current = setTimeout(() => {
+        setFrameTick((t) => t + 1);
+      }, frameIntervalMs);
+    },
+    [frameIntervalMs]
+  );
 
-  const handleNativeError = (slotIndex: 0 | 1) => {
-    if (slotIndex === visibleSlotRef.current && slots[0] && slots[1]) {
-      return;
-    }
-    consecutiveErrors.current += 1;
-    setStreamError('Frame unavailable');
+  const handleNativeError = useCallback(
+    (slotIndex: 0 | 1) => {
+      if (slotIndex === visibleSlotRef.current && slots[0] && slots[1]) {
+        return;
+      }
+      consecutiveErrors.current += 1;
+      setStreamError('Frame unavailable');
 
-    if (consecutiveErrors.current >= 3) {
-      void fetch(`${baseUrl}/api/camera.jpg`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
-        cache: 'no-store',
-      })
-        .then((res) => {
-          if (res.status === 401) {
-            onUnauthorized?.('Camera stream unauthorized');
-          }
+      if (consecutiveErrors.current >= 3) {
+        void fetch(`${baseUrl}/api/camera.jpg`, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
         })
-        .catch(() => {});
-    }
+          .then((res) => {
+            if (res.status === 401) {
+              onUnauthorized?.('Camera stream unauthorized');
+            }
+          })
+          .catch(() => {});
+      }
 
-    if (pendingTimer.current) clearTimeout(pendingTimer.current);
-    pendingTimer.current = setTimeout(() => {
-      setFrameTick((t) => t + 1);
-    }, Math.max(1200, frameIntervalMs * 3));
-  };
+      if (pendingTimer.current) clearTimeout(pendingTimer.current);
+      pendingTimer.current = setTimeout(() => {
+        setFrameTick((t) => t + 1);
+      }, Math.max(1200, frameIntervalMs * 3));
+    },
+    [baseUrl, frameIntervalMs, onUnauthorized, slots, token]
+  );
 
   const fit = useMemo(() => computeContainFit(layout, naturalDims), [layout, naturalDims]);
   const hasVisibleFrame = Platform.OS === 'web' ? Boolean(webSrc) : Boolean(slots[visibleSlot]);
@@ -406,27 +441,40 @@ export function LiveCameraFeed({
           />
         ) : null
       ) : (
-        ([0, 1] as const).map((slotIndex) => {
-          const uri = slots[slotIndex];
-          if (!uri) return null;
-          const isVisible = visibleSlot === slotIndex;
-          return (
+        <>
+          {slots[0] ? (
             <Image
-              key={`${slotIndex}-${uri}`}
+              key={`0-${slots[0]}`}
               source={{
-                uri,
+                uri: slots[0],
                 headers: { Authorization: `Bearer ${token}` },
               }}
               style={[
                 StyleSheet.absoluteFill,
-                { opacity: isVisible ? 1 : 0.01, zIndex: isVisible ? 2 : 1 },
+                { opacity: visibleSlot === 0 ? 1 : 0.01, zIndex: visibleSlot === 0 ? 2 : 1 },
               ]}
               resizeMode="contain"
-              onLoad={(e) => handleNativeLoad(slotIndex, e)}
-              onError={() => handleNativeError(slotIndex)}
+              onLoad={(e) => handleNativeLoad(0, e)}
+              onError={() => handleNativeError(0)}
             />
-          );
-        })
+          ) : null}
+          {slots[1] ? (
+            <Image
+              key={`1-${slots[1]}`}
+              source={{
+                uri: slots[1],
+                headers: { Authorization: `Bearer ${token}` },
+              }}
+              style={[
+                StyleSheet.absoluteFill,
+                { opacity: visibleSlot === 1 ? 1 : 0.01, zIndex: visibleSlot === 1 ? 2 : 1 },
+              ]}
+              resizeMode="contain"
+              onLoad={(e) => handleNativeLoad(1, e)}
+              onError={() => handleNativeError(1)}
+            />
+          ) : null}
+        </>
       )}
 
       {!hasVisibleFrame && !streamError ? (

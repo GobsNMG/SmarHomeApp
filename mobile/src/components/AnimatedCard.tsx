@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useState } from 'react';
 import { Animated, Pressable, StyleProp, StyleSheet, ViewStyle } from 'react-native';
 import { useSettings } from '../context/SettingsContext';
 
@@ -17,7 +17,7 @@ export function AnimatedCard({
 }: AnimatedCardProps) {
   const { theme } = useSettings();
   const { colors } = theme;
-  const scale = useRef(new Animated.Value(1)).current;
+  const [scale] = useState(() => new Animated.Value(1));
 
   const handlePressIn = () => {
     if (!onPress) return;
