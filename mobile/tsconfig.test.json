@@ -2,7 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "commonjs",
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
     "ignoreDeprecations": "6.0",
     "esModuleInterop": true,
     "strict": true,
@@ -17,6 +17,9 @@
     "src/services/smarthome/parsers.ts",
     "src/services/smarthome/pairing.ts",
     "src/services/smarthome/homesStore.ts",
+    "src/services/smarthome/hubClient.ts",
+    "src/services/smarthome/secureChannel.ts",
+    "src/services/smarthome/EncryptedHubClient.ts",
     "src/services/smarthome/SmartHomeHubClient.ts",
     "src/services/smarthome/LiveHubSync.ts",
     "src/types/**/*.ts"

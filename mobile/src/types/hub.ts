@@ -66,14 +66,16 @@ export interface PairedPhone {
   name: string;
   paired: string;
   last_seen?: string | null;
+  encrypted?: boolean;
 }
 
-export type HomeAuthKind = 'paired' | 'token';
+export type HomeAuthKind = 'encrypted' | 'paired' | 'token';
 
 /**
  * Non-secret metadata for a configured SmartHome hub (stored in AsyncStorage).
- * Bearer tokens are NEVER stored on this object — they live exclusively in SecureStore
- * (or process RAM on web) keyed by `smarthome_token_<phoneId>`.
+ * Secrets (Bearer tokens or X25519 phone private keys) are NEVER stored on this object —
+ * they live exclusively in SecureStore (or process RAM on web) keyed by
+ * `smarthome_phonekey_<phoneId>` (encrypted) or `smarthome_token_<phoneId>` (legacy/token).
  */
 export interface StoredHome {
   phoneId: string;
@@ -82,6 +84,7 @@ export interface StoredHome {
   activeHub: string;
   pairedAt: string;
   authKind: HomeAuthKind;
+  hubKey?: string;
   phoneName?: string;
 }
 

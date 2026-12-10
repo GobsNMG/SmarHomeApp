@@ -49,7 +49,7 @@ export default function CameraScreen() {
   return (
     <ScreenShell>
       {({ isDark }) => {
-        if (!state || !client || !token || !activeHome) return null;
+        if (!state || !client || !activeHome) return null;
         const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
         const c = state.camera;
         const { a, looking, persons } = aiView(state);
@@ -107,12 +107,17 @@ export default function CameraScreen() {
               isDark={isDark}
               tone={statusTone}
               title="Live Camera & AI"
-              subtitle="Bearer-authenticated stream with on-device Pi person detection"
+              subtitle={
+                client.encrypted
+                  ? 'Encrypted frames with on-device Pi person detection'
+                  : 'Bearer-authenticated stream with on-device Pi person detection'
+              }
               rightSlot={
                 <StatusPill isDark={isDark} tone={statusTone} label={statusText} compact />
               }
             >
               <LiveCameraFeed
+                client={client}
                 baseUrl={serverUrl}
                 token={token}
                 active={isFocused && !paused}
@@ -166,7 +171,13 @@ export default function CameraScreen() {
                     Captured frame #{manualTick}
                   </Text>
                   <AuthImage
-                    uri={client.getCameraSnapshotRequest(manualTick).uri}
+                    client={client}
+                    cameraFrameTick={manualTick}
+                    uri={
+                      !client.encrypted
+                        ? client.getCameraSnapshotRequest?.(manualTick).uri ?? null
+                        : null
+                    }
                     token={token}
                     isDark={isDark}
                     containerStyle={styles.manualImg}
@@ -254,7 +265,9 @@ export default function CameraScreen() {
               ) : (
                 <View style={styles.snapGrid}>
                   {snaps.map((ev) => {
-                    const req = client.getSnapshotRequest(ev.snapshot!);
+                    const legacyUri = !client.encrypted
+                      ? client.getSnapshotRequest?.(ev.snapshot!).uri ?? null
+                      : null;
                     return (
                       <Pressable
                         key={ev.id}
@@ -270,7 +283,9 @@ export default function CameraScreen() {
                         ]}
                       >
                         <AuthImage
-                          uri={req.uri}
+                          client={client}
+                          snapshotName={ev.snapshot!}
+                          uri={legacyUri}
                           token={token}
                           isDark={isDark}
                           containerStyle={styles.thumbImg}

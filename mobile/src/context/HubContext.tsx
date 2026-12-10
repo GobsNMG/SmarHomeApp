@@ -21,9 +21,14 @@ import {
   dispatchLocalAlertNotification,
   initializeNotifications,
 } from '../services/notificationService';
+import { EncryptedHubClient } from '../services/smarthome/EncryptedHubClient';
 import { LiveHubSync, type LiveTransportMode } from '../services/smarthome/LiveHubSync';
 import { ApiError, SmartHomeHubClient } from '../services/smarthome/SmartHomeHubClient';
+import type { HomeCredentials } from '../services/smarthome/homesStore';
+import type { HubClient } from '../services/smarthome/hubClient';
 import {
+  BAD_HUB_REPLY_MESSAGE,
+  pairEncryptedWithHub,
   pairWithHub,
   verifyPairedHub,
   type PairingPayload,
@@ -64,14 +69,42 @@ type PromptState =
   | { kind: 'snapshot'; name: string; caption?: string };
 
 /**
- * Atomic binding of a home ID, its hub URL, and its own Bearer token.
- * Bundling these together prevents any intermediate render from pairing Home A's token
- * with Home B's URL.
+ * Atomic binding of a home ID, its hub URL, and its own credentials.
+ * - `kind: 'encrypted'` carries ONLY the phone's X25519 private key and pinned hub public key
+ *   (never a Bearer token) and can never downgrade to plain HTTP.
+ * - `kind: 'token'` carries ONLY a legacy/manual Bearer token.
  */
-interface ActiveSession {
-  homeId: string;
-  hubUrl: string;
-  token: string;
+type ActiveSession =
+  | {
+      kind: 'token';
+      homeId: string;
+      hubUrl: string;
+      token: string;
+    }
+  | {
+      kind: 'encrypted';
+      homeId: string;
+      hubUrl: string;
+      hubKey: string;
+      secretKey: string;
+    };
+
+function sessionFromHome(home: StoredHome, creds: HomeCredentials): ActiveSession {
+  if (creds.kind === 'encrypted') {
+    return {
+      kind: 'encrypted',
+      homeId: home.phoneId,
+      hubUrl: home.activeHub,
+      hubKey: creds.hubKey,
+      secretKey: creds.secretKey,
+    };
+  }
+  return {
+    kind: 'token',
+    homeId: home.phoneId,
+    hubUrl: home.activeHub,
+    token: creds.token,
+  };
 }
 
 interface HubContextValue {
@@ -82,6 +115,7 @@ interface HubContextValue {
   serverUrl: string;
   token: string | null;
   authNotice: string | null;
+  badReplyNotice: string | null;
   themeMode: ThemeMode;
   appTheme: AppTheme;
   isDark: boolean;
@@ -92,7 +126,7 @@ interface HubContextValue {
   unreadAlerts: number;
   lastSyncedAt: string | null;
   lastError: string | null;
-  client: SmartHomeHubClient | null;
+  client: HubClient | null;
   actions: HubActions;
   connect: (url: string, bearerToken: string) => Promise<void>;
   completePairing: (
@@ -131,6 +165,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
   const [activeSession, setActiveSession] = useState<ActiveSession | null>(null);
   const [defaultServerUrl, setDefaultServerUrl] = useState(DEFAULT_SERVER_URL);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [badReplyNotice, setBadReplyNotice] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<ThemeMode>('light');
 
   const [phase, setPhase] = useState<ConnectionPhase>('offline');
@@ -173,9 +208,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
   );
 
   const serverUrl = activeSession?.hubUrl ?? defaultServerUrl;
-  const token = activeSession?.token ?? null;
+  const token = activeSession?.kind === 'token' ? activeSession.token : null;
 
-  // Bootstrap persisted theme, multi-home metadata, legacy migration, and active SecureStore token.
+  // Bootstrap persisted theme, multi-home metadata, legacy migration, and active SecureStore credentials.
   useEffect(() => {
     let active = true;
     Promise.all([
@@ -187,13 +222,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
       setThemeMode(savedTheme);
       setHomes(boot.homes);
 
-      if (boot.activeHome && boot.activeToken) {
+      if (boot.activeHome && boot.activeCredentials) {
         setDefaultServerUrl(boot.activeHome.activeHub);
-        setActiveSession({
-          homeId: boot.activeHome.phoneId,
-          hubUrl: boot.activeHome.activeHub,
-          token: boot.activeToken,
-        });
+        setActiveSession(sessionFromHome(boot.activeHome, boot.activeCredentials));
       } else if (boot.legacyServerUrl) {
         try {
           setDefaultServerUrl(normalizeBaseUrl(boot.legacyServerUrl));
@@ -265,6 +296,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
     setDismissedAlarmKey(null);
     setLastSyncedAt(null);
     setLastError(null);
+    setBadReplyNotice(null);
   }, []);
 
   const handleHomeUnauthorized = useCallback(
@@ -287,13 +319,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
           setHomeSwitcherVisible(false);
           resetLiveViewState();
 
-          if (result.nextActiveHome && result.nextActiveToken) {
+          if (result.nextActiveHome && result.nextActiveCredentials) {
             setDefaultServerUrl(result.nextActiveHome.activeHub);
-            setActiveSession({
-              homeId: result.nextActiveHome.phoneId,
-              hubUrl: result.nextActiveHome.activeHub,
-              token: result.nextActiveToken,
-            });
+            setActiveSession(sessionFromHome(result.nextActiveHome, result.nextActiveCredentials));
             setPhase('connecting');
             actionsRef.current.toast(result.notice, true);
           } else {
@@ -311,6 +339,15 @@ export function HubProvider({ children }: { children: ReactNode }) {
     [resetLiveViewState]
   );
 
+  const handleHomeBadReply = useCallback((phoneId: string, reason?: string) => {
+    if (activeSessionRef.current?.homeId !== phoneId) return;
+    const msg = reason?.trim() || BAD_HUB_REPLY_MESSAGE;
+    setBadReplyNotice(msg);
+    setLastError(msg);
+    setPhase('offline');
+    actionsRef.current.toast(msg, true);
+  }, []);
+
   const reportUnauthorized = useCallback(
     (phoneId: string) => {
       void handleHomeUnauthorized(phoneId);
@@ -324,8 +361,20 @@ export function HubProvider({ children }: { children: ReactNode }) {
     void handleHomeUnauthorized(boundHomeId);
   }, [activeSession?.homeId, handleHomeUnauthorized]);
 
-  const client = useMemo(() => {
+  const client = useMemo<HubClient | null>(() => {
     if (!activeSession) return null;
+    if (activeSession.kind === 'encrypted') {
+      try {
+        return new EncryptedHubClient({
+          hub: activeSession.hubUrl,
+          hubKey: activeSession.hubKey,
+          phoneId: activeSession.homeId,
+          secretKey: activeSession.secretKey,
+        });
+      } catch {
+        return null;
+      }
+    }
     return new SmartHomeHubClient({
       baseUrl: activeSession.hubUrl,
       token: activeSession.token,
@@ -344,6 +393,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
     client.setUnauthorizedHandler(() => {
       void handleHomeUnauthorized(boundHomeId);
     });
+    client.setBadReplyHandler?.((reason) => {
+      handleHomeBadReply(boundHomeId, reason);
+    });
 
     const sync = new LiveHubSync(client, {
       onSnapshot: (snap) => {
@@ -353,6 +405,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
         setEvents(snap.events);
         setLastSyncedAt(snap.lastSyncedAt);
         setLastError(snap.lastError);
+        if (snap.phase === 'online') {
+          setBadReplyNotice(null);
+        }
         if (!snap.state?.banner) {
           setDismissedAlarmKey(null);
         }
@@ -390,6 +445,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
       onUnauthorized: () => {
         void handleHomeUnauthorized(boundHomeId);
       },
+      onBadReply: (reason) => {
+        handleHomeBadReply(boundHomeId, reason);
+      },
     });
 
     syncRef.current = sync;
@@ -397,11 +455,12 @@ export function HubProvider({ children }: { children: ReactNode }) {
 
     return () => {
       sync.stop();
+      client.close?.();
       if (syncRef.current === sync) {
         syncRef.current = null;
       }
     };
-  }, [client, activeSession, handleHomeUnauthorized]);
+  }, [client, activeSession, handleHomeUnauthorized, handleHomeBadReply]);
 
   const closePrompt = useCallback((value: string | null) => {
     const active = promptRef.current;
@@ -438,6 +497,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
       setState(initialState);
       setLastSyncedAt(new Date().toISOString());
       setActiveSession({
+        kind: 'token',
         homeId: savedHome.phoneId,
         hubUrl: savedHome.activeHub,
         token: cleanToken,
@@ -449,10 +509,10 @@ export function HubProvider({ children }: { children: ReactNode }) {
 
   /**
    * QR pairing flow:
-   * 1. POST {hub}/api/pair (no Authorization header, tries hubs in order)
-   * 2. Immediately verifies the issued token via GET /api/state on the responding hub
-   * 3. Persists token in SecureStore (`smarthome_token_<phoneId>`) and metadata in AsyncStorage
-   * 4. Switches active home cleanly and shows "Paired with <home>" toast
+   * - If QR carries `key`: generates fresh per-home X25519 keys, pairs via `pairSecurely()`,
+   *   verifies `GET /api/state` over `EncryptedHubClient`, stores `secretOf(keys)` exclusively in
+   *   SecureStore (`smarthome_phonekey_<phoneId>`) and public metadata (`hubKey`) in AsyncStorage.
+   * - If QR has no `key`: preserves the existing token pairing flow.
    */
   const completePairing = useCallback(
     async (
@@ -460,6 +520,63 @@ export function HubProvider({ children }: { children: ReactNode }) {
       phoneName: string,
       signal?: AbortSignal
     ): Promise<StoredHome> => {
+      if (payload.key) {
+        const encResult = await pairEncryptedWithHub(payload, { phoneName });
+        const probe = new EncryptedHubClient({
+          hub: encResult.activeHub,
+          hubKey: encResult.hubKey,
+          phoneId: encResult.phoneId,
+          keys: encResult.keys,
+        });
+        let initialState: HubState;
+        try {
+          initialState = await probe.getState();
+        } finally {
+          probe.close();
+        }
+
+        const finalHomeName =
+          initialState.home && initialState.home.trim()
+            ? initialState.home.trim().slice(0, 40)
+            : encResult.home;
+
+        const entry: StoredHome = {
+          phoneId: encResult.phoneId,
+          home: finalHomeName,
+          hubs: encResult.hubs,
+          activeHub: encResult.activeHub,
+          hubKey: encResult.hubKey,
+          pairedAt: encResult.pairedAt,
+          authKind: 'encrypted',
+          phoneName: encResult.phoneName,
+        };
+
+        const { homes: nextHomes, activeHome: savedHome } =
+          await homesStore.addOrUpdateEncryptedHome(entry, encResult.secretKey, true);
+
+        syncRef.current?.stop();
+        syncRef.current = null;
+        setHomeSwitcherVisible(false);
+        resetLiveViewState();
+
+        setAuthNotice(null);
+        setHomes(nextHomes);
+        setDefaultServerUrl(savedHome.activeHub);
+        setState(initialState);
+        setLastSyncedAt(new Date().toISOString());
+        setActiveSession({
+          kind: 'encrypted',
+          homeId: savedHome.phoneId,
+          hubUrl: savedHome.activeHub,
+          hubKey: encResult.hubKey,
+          secretKey: encResult.secretKey,
+        });
+        setPhase('connecting');
+        actionsRef.current.toast(`Paired with ${savedHome.home}`, false);
+        return savedHome;
+      }
+
+      // Legacy non-key QR pairing (token flow)
       const pairResult = await pairWithHub(payload, { phoneName, signal });
       const initialState = await verifyPairedHub(pairResult, { signal });
 
@@ -495,6 +612,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
       setState(initialState);
       setLastSyncedAt(new Date().toISOString());
       setActiveSession({
+        kind: 'token',
         homeId: savedHome.phoneId,
         hubUrl: savedHome.activeHub,
         token: pairResult.token,
@@ -530,11 +648,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
 
       setAuthNotice(null);
       setDefaultServerUrl(selected.home.activeHub);
-      setActiveSession({
-        homeId: selected.home.phoneId,
-        hubUrl: selected.home.activeHub,
-        token: selected.token,
-      });
+      setActiveSession(sessionFromHome(selected.home, selected.credentials));
       setPhase('connecting');
       actionsRef.current.toast(`Switched to ${selected.home.home}`, false);
       return true;
@@ -559,13 +673,9 @@ export function HubProvider({ children }: { children: ReactNode }) {
       if (wasActive) {
         setHomeSwitcherVisible(false);
         resetLiveViewState();
-        if (result.nextActiveHome && result.nextActiveToken) {
+        if (result.nextActiveHome && result.nextActiveCredentials) {
           setDefaultServerUrl(result.nextActiveHome.activeHub);
-          setActiveSession({
-            homeId: result.nextActiveHome.phoneId,
-            hubUrl: result.nextActiveHome.activeHub,
-            token: result.nextActiveToken,
-          });
+          setActiveSession(sessionFromHome(result.nextActiveHome, result.nextActiveCredentials));
           setPhase('connecting');
           actionsRef.current.toast(
             opts?.toastMessage ??
@@ -596,7 +706,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
   const removePhoneFromHome = useCallback(
     async (phoneId: string): Promise<boolean> => {
       const target = homesRef.current.find((h) => h.phoneId === phoneId);
-      if (!target || target.authKind !== 'paired') {
+      if (!target || (target.authKind !== 'encrypted' && target.authKind !== 'paired')) {
         return false;
       }
 
@@ -608,8 +718,8 @@ export function HubProvider({ children }: { children: ReactNode }) {
       );
       if (!pin) return false;
 
-      const targetToken = await homesStore.loadHomeToken(target.phoneId);
-      if (!targetToken) {
+      const creds = await homesStore.loadHomeCredentials(target);
+      if (!creds) {
         await removeHomeLocally(target.phoneId, {
           noticeIfNoneLeft: `Removed this phone from ${target.home}.`,
           toastMessage: `Removed ${target.home} from this phone`,
@@ -617,11 +727,19 @@ export function HubProvider({ children }: { children: ReactNode }) {
         return true;
       }
 
-      // Strict per-home isolation: send ONLY target's token to target's hub.
-      const dedicatedClient = new SmartHomeHubClient({
-        baseUrl: target.activeHub,
-        token: targetToken,
-      });
+      // Strict per-home isolation & no downgrade: encrypted homes ONLY use EncryptedHubClient.
+      const dedicatedClient: HubClient =
+        creds.kind === 'encrypted'
+          ? new EncryptedHubClient({
+              hub: target.activeHub,
+              hubKey: creds.hubKey,
+              phoneId: target.phoneId,
+              secretKey: creds.secretKey,
+            })
+          : new SmartHomeHubClient({
+              baseUrl: target.activeHub,
+              token: creds.token,
+            });
 
       try {
         await dedicatedClient.removePhone(target.phoneId, pin);
@@ -643,7 +761,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
             });
             return true;
           }
-          if (err.status === 401) {
+          if (err.status === 401 || err.code === 'phone_removed') {
             await handleHomeUnauthorized(target.phoneId);
             return true;
           }
@@ -655,13 +773,15 @@ export function HubProvider({ children }: { children: ReactNode }) {
           true
         );
         return false;
+      } finally {
+        dedicatedClient.close?.();
       }
     },
     [handleHomeUnauthorized, removeHomeLocally]
   );
 
   /**
-   * Disconnects & clears token ONLY for the currently active home.
+   * Disconnects & clears credentials ONLY for the currently active home.
    */
   const logout = useCallback(
     async (notice?: string) => {
@@ -689,12 +809,14 @@ export function HubProvider({ children }: { children: ReactNode }) {
       activeHub: cleanUrl,
     });
     setHomes(updated);
+    setBadReplyNotice(null);
     setActiveSession((prev) =>
       prev && prev.homeId === current.homeId ? { ...prev, hubUrl: cleanUrl } : prev
     );
   }, []);
 
   const reconnect = useCallback(() => {
+    setBadReplyNotice(null);
     syncRef.current?.reconnectNow();
   }, []);
 
@@ -721,7 +843,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
 
   const alarmSnapshotUri = useMemo(() => {
     const snap = state?.banner?.snapshot;
-    if (!client || !snap) return null;
+    if (!client || client.encrypted || !snap || !client.getSnapshotRequest) return null;
     try {
       return client.getSnapshotRequest(snap).uri;
     } catch {
@@ -729,14 +851,17 @@ export function HubProvider({ children }: { children: ReactNode }) {
     }
   }, [client, state?.banner?.snapshot]);
 
+  const modalSnapshotName = prompt?.kind === 'snapshot' ? prompt.name : null;
   const modalSnapshotUri = useMemo(() => {
-    if (prompt?.kind !== 'snapshot' || !client) return null;
+    if (!modalSnapshotName || !client || client.encrypted || !client.getSnapshotRequest) {
+      return null;
+    }
     try {
-      return client.getSnapshotRequest(prompt.name).uri;
+      return client.getSnapshotRequest(modalSnapshotName).uri;
     } catch {
       return null;
     }
-  }, [client, prompt]);
+  }, [client, modalSnapshotName]);
 
   const activeAlarmKey = state?.banner
     ? `${state.banner.kind}-${state.banner.at}`
@@ -751,6 +876,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
       serverUrl,
       token,
       authNotice,
+      badReplyNotice,
       themeMode,
       appTheme,
       isDark,
@@ -785,6 +911,7 @@ export function HubProvider({ children }: { children: ReactNode }) {
       serverUrl,
       token,
       authNotice,
+      badReplyNotice,
       themeMode,
       appTheme,
       isDark,
@@ -817,9 +944,10 @@ export function HubProvider({ children }: { children: ReactNode }) {
     <HubContext.Provider value={contextValue}>
       {children}
 
-      {client && token ? (
+      {client ? (
         <AlarmOverlayModal
           state={state}
+          client={client}
           token={token}
           snapshotUri={alarmSnapshotUri}
           dismissedKey={dismissedAlarmKey}
@@ -885,9 +1013,11 @@ export function HubProvider({ children }: { children: ReactNode }) {
         onSubmit={(val) => closePrompt(val)}
       />
 
-      {token ? (
+      {client ? (
         <SnapshotModal
           visible={prompt?.kind === 'snapshot'}
+          client={client}
+          snapshotName={modalSnapshotName}
           uri={modalSnapshotUri}
           token={token}
           caption={prompt?.kind === 'snapshot' ? prompt.caption : undefined}

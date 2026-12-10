@@ -5,10 +5,18 @@ import type {
   HubState,
 } from '../../types/hub';
 import {
+  buildEventQuery,
+  type EventQueryOptions,
+  type HubClient,
+  type MediaRequestSpec,
+} from './hubClient';
+import {
   normalizeBaseUrl,
   parseApiError,
   validateSnapshotName,
 } from './parsers';
+
+export type { EventQueryOptions, MediaRequestSpec } from './hubClient';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -24,17 +32,6 @@ export class ApiError extends Error {
   }
 }
 
-export interface EventQueryOptions {
-  since?: number;
-  limit?: number;
-  kind?: string;
-}
-
-export interface MediaRequestSpec {
-  uri: string;
-  headers: Record<string, string>;
-}
-
 /**
  * HTTP client for SmartHome Go backend (`internal/api/server.go`).
  *
@@ -43,8 +40,9 @@ export interface MediaRequestSpec {
  * - Sends `X-Smarthome: 1` on every POST command (CSRF guard).
  * - Propagates 401 unauthorized events so callers can clear stored session credentials.
  */
-export class SmartHomeHubClient {
+export class SmartHomeHubClient implements HubClient {
   readonly baseUrl: string;
+  readonly encrypted = false;
   private token: string;
   private onUnauthorized?: (reason: string) => void;
   private readonly timeoutMs: number;
@@ -296,19 +294,4 @@ export class SmartHomeHubClient {
   simInject(kind: string, body: { tag?: string; on?: boolean }): Promise<{ ok: boolean }> {
     return this.requestJSON('POST', `/api/sim/${encodeURIComponent(kind)}`, { body });
   }
-}
-
-function buildEventQuery(opts?: EventQueryOptions): string {
-  if (!opts) return '';
-  const parts: string[] = [];
-  if (typeof opts.since === 'number' && opts.since > 0) {
-    parts.push(`since=${encodeURIComponent(String(opts.since))}`);
-  }
-  if (typeof opts.limit === 'number' && opts.limit > 0) {
-    parts.push(`limit=${encodeURIComponent(String(opts.limit))}`);
-  }
-  if (opts.kind && opts.kind.trim()) {
-    parts.push(`kind=${encodeURIComponent(opts.kind.trim())}`);
-  }
-  return parts.length > 0 ? `?${parts.join('&')}` : '';
 }

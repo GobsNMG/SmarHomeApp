@@ -107,14 +107,20 @@ export function HomeSwitcherModal({
                             <StatusPill
                               isDark={isDark}
                               tone="teal"
-                              label="Active"
+                              label={item.authKind === 'encrypted' ? 'Active · Encrypted' : 'Active'}
                               compact
                             />
                           ) : (
                             <StatusPill
                               isDark={isDark}
-                              tone="ink"
-                              label={item.authKind === 'paired' ? 'Paired' : 'Token'}
+                              tone={item.authKind === 'encrypted' ? 'teal' : 'ink'}
+                              label={
+                                item.authKind === 'encrypted'
+                                  ? 'Encrypted'
+                                  : item.authKind === 'paired'
+                                  ? 'Not encrypted'
+                                  : 'Token'
+                              }
                               compact
                             />
                           )}
@@ -158,7 +164,7 @@ export function HomeSwitcherModal({
                         </Text>
                       </Pressable>
 
-                      {item.authKind === 'paired' ? (
+                      {item.authKind === 'encrypted' || item.authKind === 'paired' ? (
                         <Pressable
                           onPress={() => onRemoveFromHome(item)}
                           style={({ pressed }) => [

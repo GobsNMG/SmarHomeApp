@@ -215,12 +215,23 @@ export default function SettingsScreen() {
                           {item.home}
                         </Text>
                         {isActive ? (
-                          <StatusPill isDark={isDark} tone="teal" label="Active" compact />
+                          <StatusPill
+                            isDark={isDark}
+                            tone="teal"
+                            label={item.authKind === 'encrypted' ? 'Active · Encrypted' : 'Active'}
+                            compact
+                          />
                         ) : (
                           <StatusPill
                             isDark={isDark}
-                            tone="ink"
-                            label={item.authKind === 'paired' ? 'Paired' : 'Token'}
+                            tone={item.authKind === 'encrypted' ? 'teal' : 'ink'}
+                            label={
+                              item.authKind === 'encrypted'
+                                ? 'Encrypted'
+                                : item.authKind === 'paired'
+                                ? 'Not encrypted'
+                                : 'Token'
+                            }
                             compact
                           />
                         )}
@@ -249,7 +260,7 @@ export default function SettingsScreen() {
                       </Text>
                     </Pressable>
 
-                    {item.authKind === 'paired' ? (
+                    {item.authKind === 'encrypted' || item.authKind === 'paired' ? (
                       <Pressable
                         onPress={() => void removePhoneFromHome(item.phoneId)}
                         style={[
@@ -290,16 +301,31 @@ export default function SettingsScreen() {
             <View style={styles.diagList}>
               <DiagRow label="Home" value={activeHome.home} isDark={isDark} />
               <DiagRow
+                label="Channel"
+                value={
+                  activeHome.authKind === 'encrypted'
+                    ? 'Encrypted (X25519 + XChaCha20-Poly1305)'
+                    : activeHome.authKind === 'paired'
+                    ? 'Legacy token (not encrypted)'
+                    : 'Manual API Token'
+                }
+                isDark={isDark}
+              />
+              <DiagRow
                 label="Phone"
                 value={
-                  activeHome.authKind === 'paired'
+                  activeHome.authKind === 'encrypted' || activeHome.authKind === 'paired'
                     ? activeHome.phoneName || activeHome.phoneId
                     : 'Manual API Token'
                 }
                 isDark={isDark}
               />
               <DiagRow
-                label={activeHome.authKind === 'paired' ? 'Paired' : 'Connected'}
+                label={
+                  activeHome.authKind === 'encrypted' || activeHome.authKind === 'paired'
+                    ? 'Paired'
+                    : 'Connected'
+                }
                 value={fmtDateTime(activeHome.pairedAt)}
                 isDark={isDark}
               />
@@ -342,7 +368,11 @@ export default function SettingsScreen() {
             <ShieldCheck size={15} color={glass.teal} />
             <Text style={[styles.storageText, { color: glass.muted }]}>
               {Platform.OS === 'web'
-                ? 'Per-home Bearer tokens are held in process RAM only (never web storage or URL).'
+                ? activeHome?.authKind === 'encrypted'
+                  ? 'Per-home X25519 private key held in process RAM only (never web storage).'
+                  : 'Per-home Bearer tokens are held in process RAM only (never web storage or URL).'
+                : activeHome?.authKind === 'encrypted'
+                ? 'Per-home X25519 private key stored in hardware SecureStore (never leaves this phone or AsyncStorage).'
                 : 'Each home token is stored separately in hardware SecureStore (never AsyncStorage or URL).'}
             </Text>
           </View>
@@ -417,7 +447,9 @@ export default function SettingsScreen() {
           >
             <LogOut size={16} color={glass.coral} />
             <Text style={[styles.logoutText, { color: glass.coral }]}>
-              Disconnect & Clear Token
+              {activeHome?.authKind === 'encrypted'
+                ? 'Disconnect & Clear Key'
+                : 'Disconnect & Clear Token'}
             </Text>
           </Pressable>
         </GlassCard>
