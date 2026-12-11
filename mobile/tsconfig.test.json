@@ -18,6 +18,7 @@
     "src/services/smarthome/pairing.ts",
     "src/services/smarthome/homesStore.ts",
     "src/services/smarthome/hubClient.ts",
+    "src/services/smarthome/housePresets.ts",
     "src/services/smarthome/secureChannel.ts",
     "src/services/smarthome/EncryptedHubClient.ts",
     "src/services/smarthome/SmartHomeHubClient.ts",

@@ -4,6 +4,7 @@ import type {
   HubEvent,
   HubState,
 } from '../../types/hub';
+import type { HouseCommands } from './housePresets';
 import type { StreamDecoder } from './secureChannel';
 
 export interface EventQueryOptions {
@@ -58,6 +59,9 @@ export interface HubClient {
 
   // Appliances POST command
   setAppliance(id: string, patch: AppliancePatch): Promise<{ ok: boolean }>;
+
+  // Buttons that prepare the house, and vacation modes
+  readonly house: HouseCommands;
 
   // Users (RFID residents) POST commands
   startEnroll(name: string, pin: string): Promise<{ ok: boolean }>;
