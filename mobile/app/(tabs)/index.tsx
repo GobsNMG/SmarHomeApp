@@ -21,6 +21,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { GlassCard } from '../../src/components/glassy/GlassCard';
+import { HouseCards } from '../../src/components/glassy/HouseCards';
 import { ScreenShell } from '../../src/components/glassy/ScreenShell';
 import { SensorTile } from '../../src/components/glassy/SensorTile';
 import { StatusPill } from '../../src/components/glassy/StatusPill';
@@ -305,6 +306,9 @@ export default function HomeScreen() {
                 </View>
               </GlassCard>
             </View>
+
+            {/* Buttons that prepare the house, and the vacation */}
+            <HouseCards />
 
             {/* Telemetry Sensors matching HackAtlonACIEE filled/frosted tiles */}
             <View style={styles.sensorGrid}>
