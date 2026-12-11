@@ -12,6 +12,7 @@ import {
   type EventQueryOptions,
   type HubClient,
 } from './hubClient';
+import { houseCommands } from './housePresets';
 import { BAD_HUB_REPLY_MESSAGE } from './pairing';
 import { normalizeBaseUrl, parseApiError, validateSnapshotName } from './parsers';
 import {
@@ -44,6 +45,7 @@ export interface EncryptedHubClientOptions {
 export class EncryptedHubClient implements HubClient {
   readonly baseUrl: string;
   readonly encrypted = true;
+  readonly house = houseCommands((path, body) => this.callJson('POST', path, body));
   private readonly secure: SecureHubClient;
   private onUnauthorized?: (reason: string) => void;
   private onBadReply?: (reason: string) => void;

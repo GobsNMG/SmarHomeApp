@@ -201,9 +201,68 @@ export interface SystemDiagnostics {
   serial: SerialDiagnostics;
 }
 
+/** A setting of one appliance inside a scene. `on` is always sent. */
+export interface SceneAction extends AppliancePatch {
+  id: string;
+  on: boolean;
+}
+
+/** When a scene is planned: the hub starts it at `start_at`, ready for `arrive_at`. */
+export interface ScenePlan {
+  arrive_at: string;
+  start_at: string;
+}
+
+/** A button that prepares the house. */
+export interface Scene {
+  id: string;
+  name: string;
+  icon: string;
+  /** Shown on the Home tab too. */
+  pinned: boolean;
+  /** Starts this many minutes before the arrival (0-180). */
+  lead_min: number;
+  actions: SceneAction[];
+  planned: ScenePlan | null;
+}
+
+export type SceneDraft = Omit<Scene, 'id' | 'planned'>;
+
+export interface VacationMode {
+  id: string;
+  name: string;
+  icon: string;
+  /** Heat below this, 5-25 °C. null = the heating stays off. */
+  min_temp: number | null;
+  /** Cool above this, 18-31 °C. null = no cooling. */
+  max_temp: number | null;
+  /** Arm the alarm when the vacation starts. */
+  arm: boolean;
+}
+
+export type VacationModeDraft = Omit<VacationMode, 'id'>;
+
+export interface VacationNow {
+  mode: string;
+  name: string;
+  since: string;
+  doing: 'heating' | 'cooling' | 'ventilating' | 'holding' | 'paused';
+  /** One sentence from the hub, ready to show. */
+  msg: string;
+  outside: number | null;
+}
+
+export interface VacationState {
+  modes: VacationMode[];
+  active: VacationNow | null;
+}
+
 export interface HubState {
   now?: string;
   home?: string;
+  /** null or missing: this hub is older and has no buttons or vacation modes. */
+  scenes?: Scene[] | null;
+  vacation?: VacationState | null;
   link: HubLinkState;
   sensors: HubSensorsState | null;
   door: HubDoorState;

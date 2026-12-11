@@ -10,6 +10,7 @@ import {
   type HubClient,
   type MediaRequestSpec,
 } from './hubClient';
+import { houseCommands } from './housePresets';
 import {
   normalizeBaseUrl,
   parseApiError,
@@ -43,6 +44,7 @@ export class ApiError extends Error {
 export class SmartHomeHubClient implements HubClient {
   readonly baseUrl: string;
   readonly encrypted = false;
+  readonly house = houseCommands((path, body) => this.requestJSON('POST', path, { body }));
   private token: string;
   private onUnauthorized?: (reason: string) => void;
   private readonly timeoutMs: number;
