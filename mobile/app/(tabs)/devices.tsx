@@ -15,6 +15,7 @@ import { GlassCard } from '../../src/components/glassy/GlassCard';
 import { ScreenShell } from '../../src/components/glassy/ScreenShell';
 import { StatusPill } from '../../src/components/glassy/StatusPill';
 import { useHub } from '../../src/context/HubContext';
+import { TARGET_RANGE } from '../../src/services/smarthome/housePresets';
 import { applianceState } from '../../src/services/smarthome/parsers';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../src/theme/theme';
 import type { AcMode, Appliance } from '../../src/types/hub';
@@ -70,8 +71,10 @@ export default function DevicesScreen() {
             </GlassCard>
 
             {state.appliances.map((item) => {
-              const blocked = Boolean(item.inhibit);
-              const tone = blocked ? 'coral' : item.on ? 'teal' : undefined;
+              // The vacation mode keeps heating, cooling and ventilation; lights stay free.
+              const kept = Boolean(state.vacation?.active) && item.kind !== 'light';
+              const blocked = Boolean(item.inhibit) || kept;
+              const tone = item.inhibit ? 'coral' : item.on ? 'teal' : undefined;
               return (
                 <GlassCard
                   key={item.id}
@@ -95,8 +98,8 @@ export default function DevicesScreen() {
                   {blocked ? (
                     <StatusPill
                       isDark={isDark}
-                      tone="coral"
-                      label={`Inhibited: ${item.inhibit}`}
+                      tone={item.inhibit ? 'coral' : 'teal'}
+                      label={item.inhibit ? `Inhibited: ${item.inhibit}` : 'Kept by the vacation mode'}
                     />
                   ) : null}
 
@@ -242,7 +245,7 @@ export default function DevicesScreen() {
                           disabled={blocked}
                           onPress={() =>
                             patch(item.id, {
-                              target: Math.max(16, Number(((item.target ?? 22) - 0.5).toFixed(1))),
+                              target: Math.max(TARGET_RANGE[item.kind === 'heater' ? 'heater' : 'ac'][0], Number(((item.target ?? 22) - 0.5).toFixed(1))),
                             })
                           }
                           style={[

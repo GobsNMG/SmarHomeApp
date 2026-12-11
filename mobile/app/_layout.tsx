@@ -39,6 +39,8 @@ function RootNavigator() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="settings" options={{ headerShown: false }} />
           <Stack.Screen name="users" options={{ headerShown: false }} />
+          <Stack.Screen name="prepare" options={{ headerShown: false }} />
+          <Stack.Screen name="vacation" options={{ headerShown: false }} />
           <Stack.Screen name="kiosk" options={{ headerShown: false }} />
         </Stack.Protected>
 
