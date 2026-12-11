@@ -10,8 +10,8 @@ import {
   PresetIcon,
   Sheet,
   soon,
-  Stepper,
   SubScreen,
+  TemperatureStepper,
   ToggleRow,
   useCommand,
   WhenPicker,
@@ -150,23 +150,34 @@ export default function VacationScreen() {
   );
 }
 
+/** Temperatures changed here are saved in the mode, then the vacation starts. */
 function StartVacation({ mode, onClose }: { mode: VacationMode; onClose: () => void }) {
   const { state, client, isDark } = useHub();
   const scenes = state?.scenes ?? [];
   const [withReturn, setWithReturn] = useState(false);
   const [sceneId, setSceneId] = useState(scenes[0]?.id ?? '');
   const [when, setWhen] = useState(() => soon(7 * DAY));
-  const { busy, error, send } = useCommand(onClose);
+  const [draft, setDraft] = useState<VacationModeDraft>(() => modeDraft(mode));
+  const { busy, error, setError, send } = useCommand(onClose);
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
   if (!client) return null;
 
-  const start = () =>
-    void send(() =>
-      client.house.startVacation(
+  const start = () => {
+    const problem = modeError(draft);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    void send(async () => {
+      if (draft.min_temp !== mode.min_temp || draft.max_temp !== mode.max_temp) {
+        await client.house.updateMode(mode.id, draft);
+      }
+      await client.house.startVacation(
         mode.id,
         withReturn && sceneId ? { sceneId, minutesUntilReturn: minutesUntil(when) } : undefined
-      )
-    );
+      );
+    });
+  };
   return (
     <Sheet
       isDark={isDark}
@@ -180,7 +191,10 @@ function StartVacation({ mode, onClose }: { mode: VacationMode; onClose: () => v
         </>
       }
     >
-      <Text style={[styles.text, { color: glass.muted }]}>{modeSummary(mode)}. The lights go off.</Text>
+      <Limits isDark={isDark} draft={draft} onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))} />
+      <Text style={[styles.text, { color: glass.muted }]}>
+        {`The lights go off${mode.arm ? ' and the alarm is armed' : ''}.`}
+      </Text>
       {scenes.length > 0 ? (
         <ToggleRow
           isDark={isDark}
@@ -243,22 +257,36 @@ function ModeEditor({ mode, onClose }: { mode: VacationMode | null; onClose: () 
       }
     >
       <NameAndIcon isDark={isDark} name={draft.name} icon={draft.icon} onChange={change} />
+      <Limits isDark={isDark} draft={draft} onChange={change} />
+      <ToggleRow isDark={isDark} label="Arm the alarm when it starts" value={draft.arm} onChange={(arm) => change({ arm })} />
+    </Sheet>
+  );
+}
+
+interface LimitsProps {
+  isDark: boolean;
+  draft: VacationModeDraft;
+  onChange: (patch: Partial<VacationModeDraft>) => void;
+}
+
+function Limits({ isDark, draft, onChange }: LimitsProps) {
+  return (
+    <>
       <Limit
         isDark={isDark}
         label="Heat below"
         value={draft.min_temp}
         range={MIN_TEMP}
-        onChange={(min_temp) => change({ min_temp })}
+        onChange={(min_temp) => onChange({ min_temp })}
       />
       <Limit
         isDark={isDark}
         label="Cool above"
         value={draft.max_temp}
         range={MAX_TEMP}
-        onChange={(max_temp) => change({ max_temp })}
+        onChange={(max_temp) => onChange({ max_temp })}
       />
-      <ToggleRow isDark={isDark} label="Arm the alarm when it starts" value={draft.arm} onChange={(arm) => change({ arm })} />
-    </Sheet>
+    </>
   );
 }
 
@@ -275,12 +303,12 @@ function Limit({ isDark, label, value, range, onChange }: LimitProps) {
     <>
       <ToggleRow isDark={isDark} label={label} value={value != null} onChange={(on) => onChange(on ? range.start : null)} />
       {value != null ? (
-        <Stepper
+        <TemperatureStepper
           isDark={isDark}
           label="Temperature"
-          value={`${value.toFixed(1)} °C`}
-          onMinus={value > range.lowest ? () => onChange(Math.max(range.lowest, value - 0.5)) : null}
-          onPlus={value < range.highest ? () => onChange(Math.min(range.highest, value + 0.5)) : null}
+          value={value}
+          range={[range.lowest, range.highest]}
+          onChange={onChange}
         />
       ) : null}
     </>

@@ -11,6 +11,7 @@ import {
   Sheet,
   Stepper,
   SubScreen,
+  TemperatureStepper,
   ToggleRow,
   useCommand,
 } from '../src/components/glassy/PresetControls';
@@ -189,7 +190,6 @@ interface ActionSettingsProps {
 function ActionSettings({ isDark, x, action, onChange }: ActionSettingsProps) {
   const level = action.level ?? 80;
   const target = action.target ?? 22;
-  const [lo, hi] = TARGET_RANGE[x.kind === 'heater' ? 'heater' : 'ac'];
   return (
     <>
       <View style={styles.row}>
@@ -224,12 +224,12 @@ function ActionSettings({ isDark, x, action, onChange }: ActionSettingsProps) {
         </View>
       ) : null}
       {action.on && (x.kind === 'ac' || x.kind === 'heater') ? (
-        <Stepper
+        <TemperatureStepper
           isDark={isDark}
           label="Temperature"
-          value={`${target.toFixed(1)} °C`}
-          onMinus={target > lo ? () => onChange({ ...action, target: Math.max(lo, target - 0.5) }) : null}
-          onPlus={target < hi ? () => onChange({ ...action, target: Math.min(hi, target + 0.5) }) : null}
+          value={target}
+          range={TARGET_RANGE[x.kind]}
+          onChange={(next) => onChange({ ...action, target: next })}
         />
       ) : null}
       {action.on && x.kind === 'ac' ? (

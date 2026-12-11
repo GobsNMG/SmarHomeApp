@@ -186,6 +186,27 @@ export function Stepper({ isDark, label, value, onMinus, onPlus }: StepperProps)
   );
 }
 
+interface TemperatureStepperProps {
+  isDark: boolean;
+  label: string;
+  value: number;
+  range: readonly [lowest: number, highest: number];
+  onChange: (value: number) => void;
+}
+
+/** A temperature in steps of half a degree. */
+export function TemperatureStepper({ isDark, label, value, range: [lo, hi], onChange }: TemperatureStepperProps) {
+  return (
+    <Stepper
+      isDark={isDark}
+      label={label}
+      value={`${value.toFixed(1)} °C`}
+      onMinus={value > lo ? () => onChange(Math.max(lo, value - 0.5)) : null}
+      onPlus={value < hi ? () => onChange(Math.min(hi, value + 0.5)) : null}
+    />
+  );
+}
+
 interface ToggleRowProps {
   isDark: boolean;
   label: string;

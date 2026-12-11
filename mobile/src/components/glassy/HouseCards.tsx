@@ -3,11 +3,17 @@ import React, { useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useHub } from '../../context/HubContext';
-import { formatWhen, minutesUntil, sceneSummary } from '../../services/smarthome/housePresets';
+import {
+  formatWhen,
+  minutesUntil,
+  sceneDraft,
+  sceneSummary,
+  TARGET_RANGE,
+} from '../../services/smarthome/housePresets';
 import { DARK_GLASSY, FONTS, LIGHT_GLASSY } from '../../theme/theme';
 import type { Scene, Tone, VacationNow } from '../../types/hub';
 import { GlassCard } from './GlassCard';
-import { Btn, PresetIcon, Sheet, soon, useCommand, WhenPicker } from './PresetControls';
+import { Btn, PresetIcon, Sheet, soon, TemperatureStepper, useCommand, WhenPicker } from './PresetControls';
 
 export const VACATION_TONE: Record<VacationNow['doing'], Tone> = {
   heating: 'ochre',
@@ -24,18 +30,29 @@ const ARRIVALS = [
   { label: '4 h', minutes: 240 },
 ];
 
-/** Starts a button now, or has the hub start it in time for an arrival. */
+/**
+ * Starts a button now, or has the hub start it in time for an arrival. A
+ * temperature changed here is saved in the button first.
+ */
 export function StartSceneSheet({ scene, onClose }: { scene: Scene; onClose: () => void }) {
   const { client, state, isDark, phase } = useHub();
   const [when, setWhen] = useState(() => soon(60));
+  const [actions, setActions] = useState(scene.actions);
   const { busy, error, send } = useCommand(onClose);
   const glass = isDark ? DARK_GLASSY : LIGHT_GLASSY;
   if (!client || !state) return null;
 
   const onVacation = Boolean(state.vacation?.active);
   const disabled = busy || phase !== 'online';
+  const changed = actions !== scene.actions;
+  const saved = async (then?: () => Promise<unknown>) => {
+    if (changed) await client.house.updateScene(scene.id, { ...sceneDraft(scene), actions });
+    await then?.();
+  };
+  const warm = actions.filter((a) => a.on && a.target != null);
+  const others = actions.filter((a) => !warm.includes(a));
   const startNow = () => {
-    const go = () => void send(() => client.house.startSceneNow(scene.id));
+    const go = () => void send(() => saved(() => client.house.startSceneNow(scene.id)));
     if (!onVacation) {
       go();
       return;
@@ -54,20 +71,42 @@ export function StartSceneSheet({ scene, onClose }: { scene: Scene; onClose: () 
       onClose={onClose}
       footer={
         <>
+          {changed ? (
+            <Btn isDark={isDark} label="Save" disabled={disabled} onPress={() => void send(() => saved())} />
+          ) : null}
           <Btn isDark={isDark} label="Start now" disabled={disabled} onPress={startNow} />
           <Btn
             isDark={isDark}
             kind="primary"
             label="Plan it"
             disabled={disabled}
-            onPress={() => void send(() => client.house.planScene(scene.id, minutesUntil(when)))}
+            onPress={() =>
+              void send(() => saved(() => client.house.planScene(scene.id, minutesUntil(when))))
+            }
           />
         </>
       }
     >
-      <Text style={[styles.text, { color: glass.muted }]}>
-        {sceneSummary(scene, state.appliances)}
-      </Text>
+      {warm.map((a) => {
+        const it = state.appliances.find((x) => x.id === a.id);
+        return (
+          <TemperatureStepper
+            key={a.id}
+            isDark={isDark}
+            label={it?.name ?? a.id}
+            value={a.target!}
+            range={TARGET_RANGE[it?.kind === 'heater' ? 'heater' : 'ac']}
+            onChange={(target) =>
+              setActions((all) => all.map((b) => (b.id === a.id ? { ...b, target } : b)))
+            }
+          />
+        );
+      })}
+      {others.length > 0 ? (
+        <Text style={[styles.text, { color: glass.muted }]}>
+          {sceneSummary({ actions: others }, state.appliances)}
+        </Text>
+      ) : null}
       <Text style={[styles.heading, { color: glass.ink }]}>I arrive at</Text>
       <WhenPicker isDark={isDark} value={when} quick={ARRIVALS} onChange={setWhen} />
       <Text style={[styles.text, { color: glass.muted }]}>
